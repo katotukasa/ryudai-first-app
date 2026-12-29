@@ -1,0 +1,366 @@
+import { h, get, post, del, form, field, radios, toast, today, day, dur, clock, signed, legend, strip, hanamaru, circle, HAND, SKILLS } from "./ui.js";
+import { lineChart, calendar } from "./charts.js";
+import { scoreView } from "./score.js";
+import { record, fileToWav, MAX_SECONDS } from "./recorder.js";
+
+const main = document.getElementById("app"), bar = document.getElementById("bar");
+let me = null, cleanup = null, turn = 0;
+const go = (hash) => { if (location.hash === hash) route(); else location.hash = hash; };
+const submit = (text, cls = "main") => h("div", {}, h("button", { class: `btn ${cls}` }, text));
+const input = (name, props = {}) => h("input", { name, ...props });
+const sheet = (title, ...kids) => h("section", { class: "sheet" }, title && h("h2", {}, title), ...kids);
+const home = (sid) => (me.role === "student" ? "#/" : `#/s/${sid}`);
+const act = (fn) => async (e) => {
+  const b = e.currentTarget;
+  b.disabled = true;
+  try { await fn(); } catch (x) { toast(x.message); } finally { b.disabled = false; }
+};
+
+function header() {
+  bar.replaceChildren(...(me ? [h("nav", {}, h("a", { class: "brand", href: "#/" }, "ピアノ練習ノート"),
+    h("span", { class: "small" }, me.name),
+    h("button", { type: "button", onclick: act(async () => { await post("/logout"); me = null; go("#/"); }) }, "ログアウト"))] : []));
+}
+
+// ---------- ログイン ----------
+function gate() {
+  const body = h("div");
+  const enter = async () => { me = await get("/me"); go("#/"); };
+  const val = (f, k) => f.get(k).trim();
+  const id = () => field("ログイン ID", input("login", { required: true, autocomplete: "username", autocapitalize: "none", pattern: "[A-Za-z0-9_.\\-]{3,30}", title: "半角の英数字 3〜30 文字" }), "半角の英数字 3〜30 文字");
+  const tabs = {
+    login: ["ログイン", () => form({}, async (f) => { await post("/login", { login: val(f, "login"), password: f.get("password") }); await enter(); },
+      id(), field("パスワード", input("password", { type: "password", required: true, autocomplete: "current-password" })), submit("ログイン"))],
+    join: ["はじめて使う", () => form({}, async (f) => {
+      await post("/register", { login: val(f, "login"), name: val(f, "name"), password: f.get("password"), role: f.get("role") });
+      await enter();
+    }, radios("使う人", "role", [["student", "ピアノを習う人"], ["parent", "保護者"], ["teacher", "ピアノの先生"]], "student"),
+      h("p", { class: "small soft" }, "小さなお子さまの場合は、先に保護者が登録し、その中でお子さまのアカウントを作ってください。"),
+      field("名前", input("name", { required: true, maxlength: 40, autocomplete: "name" }), "先生や家族に表示されます"), id(),
+      field("パスワード", input("password", { type: "password", required: true, minlength: 8, autocomplete: "new-password" }), "8 文字以上"), submit("登録する"))],
+  };
+  const heads = Object.entries(tabs).map(([k, [t]]) => h("button", { type: "button", role: "tab", onclick: () => open(k) }, t));
+  function open(k) {
+    heads.forEach((b, i) => b.setAttribute("aria-selected", String(Object.keys(tabs)[i] === k)));
+    body.replaceChildren(tabs[k][1]());
+  }
+  open("login");
+  main.replaceChildren(h("div", { class: "gate" },
+    h("div", {}, h("h1", {}, "きょうの練習を、楽譜の上に残す。"),
+      h("p", { class: "lead" }, "弾いた音を録ると、どの小節が仕上がって、どこがもう少しかを楽譜に色で示します。先生からの言葉も、同じ楽譜の上に届きます。"),
+      strip({ total: 24, mastered: 11, tried: 19, measures: [96, 92, 88, 90, 74, 91, 95, 70, 66, 90, 93, 52, 48, 71, 87, 92, 78, 55, 64] .concat(Array(5).fill(null)) }), legend()),
+    h("section", { class: "sheet" }, h("div", { class: "tabs", role: "tablist" }, heads), body)));
+}
+
+// ---------- 先生・保護者の入口 ----------
+async function studentsPage(live) {
+  me = await get("/me");
+  if (!live()) return;
+  const parent = me.role === "parent";
+  main.replaceChildren(h("div", { class: "head" }, h("div", {}, h("h1", {}, parent ? "お子さまの練習" : "生徒の練習"))),
+    h("div", { class: "cols" },
+      sheet(null, me.students.length ? h("ul", { class: "list" }, me.students.map((s) => h("li", {}, h("a", { class: "item", href: `#/s/${s.id}` },
+        h("div", { class: "top" }, h("b", {}, s.name), h("span", { class: "small soft" }, `この 7 日間 ${s.week_count} 回`)),
+        h("div", { class: "row small" }, h("span", { class: "soft" }, s.last_day ? `最後の練習 ${day(s.last_day)}` : "まだ練習がありません"),
+          s.unread > 0 && h("span", { class: "tag" }, "新しいコメント"),
+          !parent && s.waiting > 0 && h("span", { class: "tag" }, `コメント待ち ${s.waiting} 件`)))))) :
+        h("p", { class: "empty" }, parent ? "お子さまのアカウントを作るか、招待コードを入力すると、ここに表示されます。" : "生徒から受け取った招待コードを入力すると、ここに生徒が表示されます。")),
+      h("div", { class: "stack" },
+        sheet("招待コードを使う", form({}, async (f) => { const r = await post("/redeem", { code: f.get("code") }); toast("つながりました。"); go(`#/s/${r.student_id}`); },
+          field("招待コード", input("code", { required: true, autocomplete: "off", autocapitalize: "characters" }), "生徒側の「共有」画面で作れる 8 文字のコードです"), submit("つながる"))),
+        parent && sheet("お子さまのアカウントを作る", form({}, async (f) => {
+          const r = await post("/children", Object.fromEntries(f)); toast("アカウントを作りました。"); go(`#/s/${r.id}`);
+        }, field("お子さまの名前", input("name", { required: true, maxlength: 40, autocomplete: "off" })),
+          field("ログイン ID", input("login", { required: true, autocomplete: "off", autocapitalize: "none", pattern: "[A-Za-z0-9_.\\-]{3,30}" }), "半角の英数字 3〜30 文字"),
+          field("パスワード", input("password", { type: "password", required: true, minlength: 8, autocomplete: "new-password" }), "8 文字以上"),
+          h("p", { class: "small soft" }, "だれと共有するかは、保護者だけが決められます。"), submit("作る"))))));
+}
+
+// ---------- 生徒のページ ----------
+async function studentPage(live, id) {
+  const s = await get(`/students/${id}?today=${today()}`);
+  if (!live()) return;
+  const mine = s.relation === "self", canLog = s.relation !== "teacher", b = s.habit;
+  const compare = b.last_week_minutes ? `先週は ${b.last_week_days} 日、${b.last_week_minutes} 分` : "先週の記録はありません";
+  main.replaceChildren(
+    h("div", { class: "head" }, h("div", {}, !mine && h("a", { class: "back", href: "#/" }, "一覧に戻る"), h("h1", {}, mine ? "わたしの練習" : `${s.name}さんの練習`)),
+      h("a", { class: "btn", href: `#/s/${id}/share` }, "共有"), h("a", { class: "btn main", href: `#/s/${id}/add` }, "曲を追加")),
+    h("div", { class: "cols" },
+      h("div", { class: "stack" },
+        sheet("練習中の曲", s.pieces.length ? [h("ul", { class: "list" }, s.pieces.map((p) => h("li", {}, h("a", { class: "item", href: `#/p/${p.id}` },
+          h("div", { class: "top" }, h("b", {}, p.title), p.progress ? h("span", { class: "pt" }, p.progress.percent, h("small", {}, "% 仕上がり")) : h("small", { class: "soft" }, "写真・PDF")),
+          p.progress && strip(p.progress),
+          h("div", { class: "small soft" }, p.count ? `${p.count} 回練習、最後は ${day(p.last_day)}` : "まだ録音がありません"))))),
+          s.pieces.some((p) => p.progress) && legend()] :
+          h("p", { class: "empty" }, "まだ曲がありません。「曲を追加」から、楽譜を取り込むかサンプル曲を選んでください。")),
+        sheet("最近の練習", s.recent.length ? h("ul", { class: "list" }, s.recent.map((r) => h("li", {}, h("a", { class: "item", href: `#/t/${r.id}` },
+          h("div", { class: "top" }, h("b", {}, r.title || "練習の記録"), r.total != null ? h("span", { class: "pt" }, r.total, h("small", {}, "点")) : null),
+          h("div", { class: "row small soft" }, `${day(r.day)}　${dur(r.seconds)}${r.audio ? `　${HAND[r.hand]}` : ""}`,
+            r.unread ? h("span", { class: "tag" }, "新しいコメント") : r.comments > 0 && `コメント ${r.comments} 件`),
+          r.memo && h("div", { class: "small" }, r.memo))))) : h("p", { class: "empty" }, "録音すると、ここに並びます。"))),
+      h("div", { class: "stack" },
+        sheet("練習の頻度", h("p", { class: "week" }, `今週 ${b.week_days} 日、${b.week_minutes} 分`), h("p", { class: "small soft" }, compare),
+          b.streak >= 2 && h("p", {}, `${b.streak} 日続けて練習しています。`), calendar(b.calendar),
+          canLog && h("details", {}, h("summary", {}, "録音しない練習を記録する"), form({}, async (f) => {
+            await post(`/students/${id}/log`, { day: f.get("day"), minutes: +f.get("minutes"), piece_id: +f.get("piece") || null, memo: f.get("memo") });
+            toast("練習を記録しました。"); route();
+          }, h("div", { class: "two" }, field("日付", input("day", { type: "date", value: today(), max: today(), required: true })),
+            field("時間（分）", input("minutes", { type: "number", min: 1, max: 600, value: "20", required: true, inputmode: "numeric" }))),
+            field("曲", h("select", { name: "piece" }, h("option", { value: "" }, "指定しない"), s.pieces.map((p) => h("option", { value: String(p.id) }, p.title)))),
+            field("メモ", input("memo", { maxlength: 1000 })), submit("記録する")))),
+      )));
+}
+
+async function sharePage(live, id) {
+  const s = await get(`/students/${id}?today=${today()}`);
+  if (!live()) return;
+  const out = h("div", { "aria-live": "polite" });
+  const make = (kind, who) => act(async () => {
+    const r = await post(`/students/${id}/invites`, { kind });
+    out.replaceChildren(h("p", {}, `${who}に、このコードを伝えてください。`), h("p", { class: "code" }, `${r.code.slice(0, 4)}-${r.code.slice(4)}`),
+      h("p", { class: "small soft" }, `${who}は、このアプリに「${who === "先生" ? "ピアノの先生" : "保護者"}」として登録し、最初の画面でコードを入力します。${r.days} 日間、1 回だけ使えます。`));
+  });
+  main.replaceChildren(h("div", { class: "head" }, h("div", {}, h("a", { class: "back", href: home(id) }, "練習に戻る"), h("h1", {}, "共有"))),
+    h("div", { class: "cols" },
+      sheet("見られる人", h("p", { class: "small soft" }, "楽譜、録音、採点、練習の記録を見て、コメントできます。"),
+        s.links.length ? h("ul", { class: "list" }, s.links.map((l) => h("li", { class: "row" }, h("span", { style: { flex: 1, padding: ".6rem 0" } }, `${l.name}（${l.kind === "teacher" ? "先生" : "保護者"}）`),
+          s.manager && !l.fixed && h("button", { class: "link", type: "button", onclick: act(async () => {
+            if (!confirm(`${l.name}さんとの共有をやめますか？ 録音や記録は見られなくなります。`)) return;
+            await del(`/links/${l.id}`); toast("共有をやめました。"); route();
+          }) }, "共有をやめる")))) : h("p", { class: "empty" }, "まだだれとも共有していません。")),
+      sheet("招待する", s.manager ? h("div", { class: "stack" }, h("div", { class: "row" },
+        h("button", { class: "btn main", type: "button", onclick: make("teacher", "先生") }, "先生を招待"),
+        h("button", { class: "btn", type: "button", onclick: make("parent", "保護者") }, "保護者を招待")), out) :
+        h("p", {}, s.managed ? "共有する相手は、アカウントを作った保護者が決めます。" : "共有する相手は、本人が決めます。"))));
+}
+
+async function addPage(live, id) {
+  main.replaceChildren(h("div", { class: "head" }, h("div", {}, h("a", { class: "back", href: home(id) }, "練習に戻る"), h("h1", {}, "曲を追加"))),
+    h("div", { class: "cols" },
+      sheet("楽譜を取り込む", form({}, async (f) => {
+        const r = await post(`/students/${id}/pieces`, f); toast("曲を追加しました。"); go(`#/p/${r.id}`);
+      }, field("楽譜ファイル", input("file", { type: "file", required: true, accept: ".musicxml,.mxl,.xml,.pdf,.png,.jpg,.jpeg" }), "MusicXML（.mxl .musicxml）、PDF、写真"),
+        field("曲名", input("title", { maxlength: 100 }), "空欄なら楽譜から読み取ります"),
+        h("div", { class: "small soft" }, h("p", {}, "自動採点には MusicXML の楽譜が必要です。MuseScore などの楽譜ソフトで書き出せます。"),
+          h("p", {}, "PDF や写真の楽譜では、録音、練習記録、先生からのコメントが使えます。点数はつきません。")), submit("追加する"))),
+      sheet("サンプル曲で試す", h("ul", { class: "list" }, [["twinkle", "きらきら星", "12 小節、はじめの一曲に"], ["ode", "よろこびの歌", "8 小節、左手は和音"], ["minuet", "メヌエット ト長調", "16 小節、両手が独立して動く"]].map(([k, t, d]) =>
+        h("li", { class: "row", style: { padding: ".6rem 0" } }, h("div", { style: { flex: 1 } }, h("b", {}, t), h("div", { class: "small soft" }, d)),
+          h("button", { class: "btn", type: "button", onclick: act(async () => {
+            const f = new FormData(); f.set("sample", k);
+            const r = await post(`/students/${id}/pieces`, f); go(`#/p/${r.id}`);
+          }) }, "追加")))))));
+}
+
+// ---------- 曲 ----------
+const rangeText = (t, meta) => !meta.numbers || (t.first === 0 && t.last === meta.measures - 1) || t.first == null ? "" : `、${meta.numbers[t.first]}〜${meta.numbers[t.last]}小節`;
+
+async function piecePage(live, id) {
+  const p = await get(`/pieces/${id}`);
+  if (!live()) return;
+  const graded = p.takes.filter((t) => t.scores), can = p.relation !== "teacher";
+  const chartBox = h("div");
+  let metric = "total", hand = p.trend?.hand || graded.at(-1)?.hand;
+  const hands = [...new Set(graded.map((t) => t.hand))];
+  const names = { total: "総合点", ...SKILLS };
+  const draw = () => {
+    const rows = graded.filter((t) => t.hand === hand && t.scores[metric] != null).map((t) => ({ day: t.day, v: t.scores[metric], hand: t.hand, range: rangeText(t, p.meta) }));
+    const seg = (items, cur, set) => h("div", { class: "seg" }, items.map(([k, t]) => h("button", { type: "button", "aria-pressed": String(k === cur), onclick: () => { set(k); draw(); } }, t)));
+    chartBox.replaceChildren(hands.length > 1 ? seg(hands.map((k) => [k, HAND[k]]), hand, (k) => (hand = k)) : "",
+      seg(Object.entries(names), metric, (k) => (metric = k)),
+      rows.length ? lineChart(rows, names[metric]) : h("p", { class: "empty" }, "この項目の点はまだありません。"));
+  };
+  if (graded.length) draw();
+  const tr = p.trend;
+  main.replaceChildren(
+    h("div", { class: "head" }, h("div", {}, h("a", { class: "back", href: home(p.student_id) }, "曲の一覧に戻る"), h("h1", {}, p.title), p.composer && h("p", { class: "soft" }, p.composer)),
+      can && h("a", { class: "btn red", href: `#/p/${id}/rec` }, "録音する")),
+    h("div", { class: "stack" },
+      p.progress && h("section", { class: "sheet" }, h("div", { class: "item" }, h("div", { class: "top" }, h("h2", {}, `${p.progress.total} 小節のうち ${p.progress.mastered} 小節が仕上がり`), h("span", { class: "pt" }, p.progress.percent, h("small", {}, "%"))), strip(p.progress), legend()),
+        h("p", { class: "small soft" }, "それぞれの小節の、いちばん新しい出来です。両手の曲は、両手で弾いて 85 点以上になると仕上がりです。")),
+      scoreView(p, { values: p.progress?.measures }).el,
+      tr && sheet("成長の記録", h("p", { class: "week" }, tr.level), h("p", {}, tr.text), h("p", { class: "small soft" }, `${HAND[tr.hand]}の録音で、弾き始めの頃と最近を比べています。`)),
+      graded.length > 0 && sheet("点数の推移", chartBox),
+      sheet("練習の履歴", p.takes.length ? h("div", { class: "wide" }, h("table", {}, h("thead", {}, h("tr", {}, ["日付", "弾き方", "総合", "速さ", "時間"].map((t) => h("th", { scope: "col" }, t)))),
+        h("tbody", {}, p.takes.toReversed().map((t) => h("tr", {}, h("td", {}, h("a", { href: `#/t/${t.id}` }, day(t.day))),
+          h("td", {}, t.audio ? HAND[t.hand] + rangeText(t, p.meta) : "録音なし"), h("td", { class: "num" }, t.scores ? `${t.scores.total}点` : "ー"),
+          h("td", { class: "num" }, t.bpm ? `♩=${t.bpm}` : "ー"), h("td", { class: "num" }, dur(t.seconds))))))) : h("p", { class: "empty" }, "まだ録音がありません。")),
+      p.relation !== "teacher" && h("div", {}, h("button", { class: "link", type: "button", onclick: act(async () => {
+        if (!confirm(`「${p.title}」と、この曲の録音 ${p.takes.length} 件をすべて削除します。元に戻せません。`)) return;
+        await del(`/pieces/${id}`); toast("曲を削除しました。"); go(home(p.student_id));
+      }) }, "この曲を削除する"))));
+}
+
+// ---------- 録音 ----------
+async function recordPage(live, id) {
+  const p = await get(`/pieces/${id}`);
+  if (!live()) return;
+  const xml = p.kind === "xml", nums = p.meta.numbers;
+  const pickBar = (name, at) => h("select", { name }, nums.map((n, i) => h("option", { value: String(i), selected: i === at }, n)));
+  const opts = h("form", { onsubmit: (e) => e.preventDefault() },
+    xml && p.meta.staves > 1 && radios("弾く手", "hand", Object.entries(HAND), "both"),
+    xml && h("div", { class: "two" }, field("始まりの小節", pickBar("first", 0)), field("終わりの小節", pickBar("last", nums.length - 1))),
+    xml && p.meta.repeats && h("label", { class: "check" }, input("repeats", { type: "checkbox", value: "true" }), "繰り返し記号のとおりに繰り返す"),
+    field("メモ", input("memo", { maxlength: 1000 }), "気をつけたこと、先生に聞きたいことなど"));
+  const time = h("div", { class: "clock" }, "0:00"), lv = h("i"), msg = h("p", { role: "status" }), err = h("p", { class: "error", role: "alert" });
+  const start = h("button", { class: "btn red big", type: "button" }, "録音を始める");
+  const file = input("file", { type: "file", accept: "audio/*,video/mp4,.m4a,.mp3,.wav" });
+  const player = h("audio", { controls: true, hidden: true });
+  const send = h("button", { class: "btn main big", type: "button", hidden: true }, xml ? "採点する" : "保存する");
+  let rec = null, take = null, url = null, busy = false;
+  const ready = (t) => {
+    take = t;
+    if (url) URL.revokeObjectURL(url);
+    player.src = url = URL.createObjectURL(t.wav);
+    player.hidden = send.hidden = false;
+    time.textContent = clock(t.seconds);
+    start.textContent = "録り直す";
+    msg.textContent = "聞いて確かめてから進めてください。";
+  };
+  async function stop() {
+    if (!rec) return;
+    const r = rec;
+    rec = null;
+    lv.style.transform = "";
+    start.disabled = true;
+    try { ready(await r.stop()); } catch (e) { err.textContent = e.message; } finally { start.disabled = false; file.disabled = false; }
+  }
+  start.onclick = async () => {
+    if (rec) return stop();
+    err.textContent = msg.textContent = "";
+    start.disabled = true;
+    try {
+      const r = await record((peak, sec) => {
+        time.textContent = clock(sec);
+        lv.style.transform = `scaleX(${Math.min(1, Math.sqrt(peak))})`;
+        if (sec >= MAX_SECONDS) stop();
+      });
+      if (!live()) return r.cancel();
+      rec = r;
+      player.pause();
+      player.hidden = send.hidden = true;
+      file.disabled = true;
+      start.textContent = "録音を止める";
+      msg.textContent = "録音しています。弾き終わったら止めてください。";
+    } catch (e) { err.textContent = e.message; } finally { start.disabled = false; }
+  };
+  file.onchange = async () => {
+    if (!file.files[0]) return;
+    err.textContent = ""; msg.textContent = "音声を読み込んでいます…";
+    try { ready(await fileToWav(file.files[0])); } catch (e) { msg.textContent = ""; err.textContent = e.message; }
+  };
+  send.onclick = async () => {
+    if (busy) return;
+    err.textContent = "";
+    const f = new FormData(opts);
+    if (xml && +f.get("first") > +f.get("last")) { err.textContent = "終わりの小節は、始まりの小節より後にしてください。"; return; }
+    f.set("audio", take.wav, "take.wav");
+    f.set("day", today());
+    busy = send.disabled = start.disabled = true;
+    msg.textContent = xml ? "楽譜と聞き比べています…" : "保存しています…";
+    try { const r = await post(`/pieces/${id}/practices`, f); if (live()) go(`#/t/${r.id}`); }
+    catch (e) { msg.textContent = ""; err.textContent = e.message; }
+    finally { busy = send.disabled = start.disabled = false; }
+  };
+  cleanup = () => { rec?.cancel(); if (url) URL.revokeObjectURL(url); };
+  main.replaceChildren(h("div", { class: "head" }, h("div", {}, h("a", { class: "back", href: `#/p/${id}` }, "曲に戻る"), h("h1", {}, `${p.title}を録音`))),
+    h("div", { class: "cols" }, h("div", { class: "stack" },
+      h("section", { class: "sheet rec" }, time, h("div", { class: "meter", "aria-hidden": "true" }, lv), start, msg, player, send, err),
+      scoreView(p).el),
+      h("div", { class: "stack" }, sheet(xml ? "どこを弾くか" : "メモ", opts),
+        sheet("録音ファイルを使う", field("音声ファイル", file, "スマートフォンなどで録った音声も使えます")),
+        sheet("きれいに採点するコツ", h("ul", { class: "tips" }, ["端末をピアノから 1 m ほど離して置く", "メトロノームやテレビの音は止める", "録音を始めて、1 秒ほど待ってから弾く"].map((t) => h("li", {}, t)))))));
+}
+
+// ---------- 1 回の練習 ----------
+async function takePage(live, id) {
+  const t = await get(`/practices/${id}`);
+  if (!live()) return;
+  const r = t.result, ok = r?.ok, meta = t.piece?.meta, num = (i) => meta.numbers[i];
+  const values = [];
+  if (ok) r.measures.forEach((m) => (values[m.i] = m.score));
+  const audio = t.audio && h("audio", { controls: true, preload: "metadata", src: `/api/practices/${id}/audio` });
+  const detail = h("div", { "aria-live": "polite" }, h("p", { class: "small soft" }, ok ? "小節を押すと、その小節の採点と音を確かめられます。" : "小節を押すと、その小節へのコメントを書けます。"));
+  const where = h("select", { name: "measure" }, h("option", { value: "" }, "演奏全体"), t.piece?.kind === "xml" && meta.numbers.map((n, i) => h("option", { value: String(i) }, `${n}小節`)));
+  const pick = (i, scroll) => {
+    view?.select(i, scroll);
+    where.value = String(i);
+    const m = ok && r.measures.find((x) => x.i === i);
+    detail.replaceChildren(h("h3", {}, `${num(i)}小節${m ? `　${m.score}点` : ""}`),
+      !m ? h("p", { class: "small soft" }, "この録音では弾いていない小節です。") : h("div", {},
+        h("p", {}, `音 ${m.pitch}点${m.rhythm != null ? `、リズム ${m.rhythm}点` : ""}`),
+        m.missed.length > 0 && h("p", {}, `聞こえなかった音: ${m.missed.join("、")}`),
+        m.extra.length > 0 && h("p", {}, `楽譜にない音: ${m.extra.join("、")}`),
+        m.time != null && audio && h("button", { class: "btn", type: "button", onclick: () => { audio.currentTime = Math.max(0, m.time - .3); audio.play(); } }, "ここから聞く")));
+  };
+  const view = t.piece && scoreView(t.piece, { values, notes: t.comments.map((n) => n.measure).filter((m) => m != null), onpick: (i) => pick(i) });
+  if (audio && ok) {
+    const marks = r.measures.filter((m) => m.time != null).sort((a, b) => a.time - b.time);
+    audio.addEventListener("timeupdate", () => view.now(marks.findLast((m) => m.time <= audio.currentTime + .05)?.i));
+  }
+  const c = t.compare, sc = r?.scores, a = t.advice;
+  const notes = h("section", { class: "sheet notes" }, h("h2", {}, "先生・家族とのやりとり"),
+    t.comments.length ? t.comments.map((n) => h("div", { class: `note ${n.role !== "student" ? "staff" : ""}` },
+      h("div", { class: "row small" }, h("b", {}, `${n.name}${{ teacher: "先生", parent: "（保護者）", student: "" }[n.role]}`), h("span", { class: "soft" }, new Date(n.created).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })),
+        n.measure != null && meta && h("button", { class: "jump", type: "button", onclick: () => pick(n.measure, true) }, `${num(n.measure)}小節`)),
+      h("p", {}, n.body),
+      !!n.mine && h("button", { class: "link", type: "button", onclick: act(async () => { if (confirm("このコメントを削除しますか？")) { await del(`/comments/${n.id}`); route(); } }) }, "削除"))) :
+      h("p", { class: "empty" }, "まだコメントはありません。"),
+    form({ style: { marginTop: "1rem" } }, async (f) => {
+      await post(`/practices/${id}/comments`, { body: f.get("body"), measure: f.get("measure") ? +f.get("measure") : null });
+      toast("コメントを送りました。"); route();
+    }, t.piece?.kind === "xml" && field("どこについて", where), field("コメント", h("textarea", { name: "body", required: true, maxlength: 2000 })), submit("送る", "red")));
+  main.replaceChildren(
+    h("div", { class: "head" }, h("div", {}, h("a", { class: "back", href: t.piece ? `#/p/${t.piece.id}` : home(t.student_id) }, t.piece ? "曲に戻る" : "練習に戻る"),
+      h("h1", {}, t.piece?.title || "練習の記録"), h("p", { class: "soft" }, `${day(t.day)}　${dur(t.seconds)}${t.audio && t.piece.kind === "xml" ? `　${HAND[t.hand]}${rangeText(t, meta)}` : ""}`), t.memo && h("p", {}, t.memo)),
+      t.piece && t.relation !== "teacher" && h("a", { class: "btn", href: `#/p/${t.piece.id}/rec` }, "もう一度録音する")),
+    h("div", { class: "cols" },
+      h("div", { class: "stack" },
+        r && !ok && sheet("採点できませんでした", h("p", {}, r.reason), h("p", { class: "small soft" }, "録音と練習時間は残っています。")),
+        ok && sheet(null, h("div", { class: "result" },
+          h("div", { class: "grade" }, sc.total >= 85 ? hanamaru(132) : circle(132), h("b", {}, sc.total, h("small", {}, "点"))),
+          h("div", { class: "skills" }, Object.entries(SKILLS).map(([k, label]) => h("div", { class: "skill" }, h("span", {}, label),
+            sc[k] == null ? h("span", { class: "small soft", style: { gridColumn: "span 3" } }, "この範囲では採点しません") :
+              [h("span", { class: "track" }, h("i", { style: { width: sc[k] + "%" } })), h("span", { class: "v num" }, sc[k]), h("span", { class: "small soft num" }, c?.scores[k] != null ? signed(c.scores[k]) : "")])),
+            h("p", { class: "small soft" }, `速さは ♩=${r.bpm ?? "ー"}（楽譜は ♩=${r.target_bpm}）。${c ? `右端は ${day(c.day)}の録音との差です。` : ""}`)))),
+        audio && h("div", {}, audio), view?.el, ok && legend(t.comments.some((n) => n.measure != null))),
+      h("div", { class: "stack" },
+        t.piece?.kind === "xml" && sheet("小節ごとの出来", detail),
+        ok && sheet("今回の振り返り", h("div", { class: "tips" },
+          a.good.length > 0 && h("div", {}, h("h3", {}, "よかったところ"), h("ul", {}, a.good.map((x) => h("li", {}, x)))),
+          a.care.length > 0 && h("div", {}, h("h3", {}, "気になるところ"), h("ul", {}, a.care.map((x) => h("li", {}, x)))),
+          h("div", { class: "next" }, h("h3", {}, "次の練習"), h("ul", {}, a.next.map((x) => h("li", {}, x))))),
+          h("p", { class: "small soft", style: { marginTop: ".75rem" } }, "自動採点は目安です。正しく弾いた音を聞き落とすこともあります。")),
+        notes,
+        t.can_delete && h("button", { class: "link", type: "button", style: { justifySelf: "start" }, onclick: act(async () => {
+          if (!confirm("この練習の録音、採点、コメントを削除します。元に戻せません。")) return;
+          await del(`/practices/${id}`); toast("練習を削除しました。"); go(t.piece ? `#/p/${t.piece.id}` : home(t.student_id));
+        }) }, "この練習を削除する"))));
+}
+
+// ---------- 画面の切り替え ----------
+const routes = [
+  [/^#\/s\/(\d+)$/, studentPage], [/^#\/s\/(\d+)\/share$/, sharePage], [/^#\/s\/(\d+)\/add$/, addPage],
+  [/^#\/p\/(\d+)$/, piecePage], [/^#\/p\/(\d+)\/rec$/, recordPage], [/^#\/t\/(\d+)$/, takePage],
+];
+let last = "";
+async function route() {
+  const mineTurn = ++turn, live = () => mineTurn === turn;
+  cleanup?.();
+  cleanup = null;
+  const hash = location.hash || "#/";
+  try {
+    me ??= await get("/me");
+    header();
+    const hit = routes.find(([re]) => re.test(hash));
+    if (hit) await hit[1](live, +hash.match(hit[0])[1]);
+    else if (me.role === "student") await studentPage(live, me.id);
+    else await studentsPage(live);
+  } catch (e) {
+    if (!live()) return;
+    if (e.status === 401) { me = null; header(); gate(); }
+    else main.replaceChildren(h("section", { class: "sheet" }, h("h1", {}, "開けませんでした"), h("p", {}, e.message), h("p", {}, h("a", { href: "#/" }, "最初の画面へ"))));
+  }
+  if (live() && hash !== last) { last = hash; scrollTo(0, 0); main.focus({ preventScroll: true }); }
+}
+addEventListener("hashchange", route);
+route();

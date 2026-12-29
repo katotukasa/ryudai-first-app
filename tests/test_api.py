@@ -1,0 +1,168 @@
+from datetime import date, datetime, timedelta, timezone
+
+import pytest
+
+from app import db, growth
+from tests.synth import load, notes_of, play
+
+TODAY = datetime.now(timezone.utc).date().isoformat()
+
+
+def add_piece(c, sid, sample="twinkle"):
+    r = c.post(f"/api/students/{sid}/pieces", data={"sample": sample})
+    assert r.status_code == 200, r.text
+    return r.json()["id"]
+
+
+def record(c, pid, wav, **data):
+    return c.post(f"/api/pieces/{pid}/practices", data={"day": TODAY, **data},
+                  files={"audio": ("a.wav", wav, "audio/wav")})
+
+
+@pytest.fixture(scope="module")
+def wav():
+    return play(notes_of(load("twinkle").events()), 90)
+
+
+def share(owner, sid, viewer, kind):
+    code = owner.post(f"/api/students/{sid}/invites", json={"kind": kind}).json()["code"]
+    return viewer.post("/api/redeem", json={"code": code[:4].lower() + "-" + code[4:]})
+
+
+def test_login(make):
+    make("hana")
+    c = make()
+    assert c.get("/api/me").status_code == 401
+    assert c.post("/api/login", json={"login": "hana", "password": "wrong"}).status_code == 401
+    assert c.post("/api/login", json={"login": "HANA", "password": "password1"}).status_code == 200
+    assert c.get("/api/me").json()["name"] == "hana"
+    c.post("/api/logout")
+    assert c.get("/api/me").status_code == 401
+    r = c.post("/api/register", json={"login": "hana", "name": "x", "password": "password1", "role": "student"})
+    assert r.status_code == 409
+
+
+def test_login_is_throttled(make):
+    make("hana")
+    c = make()
+    codes = [c.post("/api/login", json={"login": "hana", "password": "no"}).status_code for _ in range(11)]
+    assert codes[-1] == 429
+
+
+def test_record_share_and_feedback(make, wav):
+    s, t, other = make("stu1"), make("tea1", "teacher"), make("tea2", "teacher")
+    pid = add_piece(s, s.uid)
+    rid = record(s, pid, wav, memo="がんばった").json()["id"]
+    d = s.get(f"/api/practices/{rid}").json()
+    assert d["result"]["ok"] and d["result"]["scores"]["total"] > 90 and d["advice"]["good"]
+    p = s.get(f"/api/pieces/{pid}").json()
+    assert p["progress"]["tried"] == 12 and p["progress"]["percent"] > 80
+
+    urls = [f"/api/students/{s.uid}?today={TODAY}", f"/api/pieces/{pid}", f"/api/pieces/{pid}/score",
+            f"/api/practices/{rid}", f"/api/practices/{rid}/audio"]
+    assert all(t.get(u).status_code == 404 for u in urls)
+    assert share(s, s.uid, t, "teacher").status_code == 200
+    assert all(t.get(u).status_code == 200 for u in urls)
+    assert all(other.get(u).status_code == 404 for u in urls)
+    assert t.get("/api/me").json()["students"][0]["waiting"] == 1
+
+    r = t.post(f"/api/practices/{rid}/comments", json={"body": "<b>よい音</b>", "measure": 3})
+    assert r.status_code == 200
+    assert other.post(f"/api/practices/{rid}/comments", json={"body": "x"}).status_code == 404
+    assert t.post(f"/api/practices/{rid}/comments", json={"body": "x", "measure": 99}).status_code == 422
+    home = f"/api/students/{s.uid}?today={TODAY}"
+    assert s.get(home).json()["recent"][0]["unread"]
+    assert s.get(f"/api/practices/{rid}").json()["comments"][0]["measure"] == 3
+    assert not s.get(home).json()["recent"][0]["unread"]
+
+    # 先生は録音も削除も共有相手の追加もできない
+    assert record(t, pid, wav).status_code == 403
+    assert t.delete(f"/api/practices/{rid}").status_code == 403
+    assert t.delete(f"/api/pieces/{pid}").status_code == 403
+    assert t.post(f"/api/students/{s.uid}/invites", json={"kind": "teacher"}).status_code == 403
+
+    link = s.get(home).json()["links"][0]["id"]
+    assert other.delete(f"/api/links/{link}").status_code == 403
+    assert s.delete(f"/api/links/{link}").status_code == 200
+    assert all(t.get(u).status_code == 404 for u in urls)
+
+    files = list((db.data_dir() / "files").iterdir())
+    assert len(files) == 2
+    assert s.delete(f"/api/pieces/{pid}").status_code == 200
+    assert not list((db.data_dir() / "files").iterdir())
+
+
+def test_child_account_is_managed_by_parent(make):
+    p, t = make("mama", "parent"), make("tea1", "teacher")
+    kid = p.post("/api/children", json={"login": "kid", "name": "たろう", "password": "password1"}).json()["id"]
+    k = make()
+    k.post("/api/login", json={"login": "kid", "password": "password1"})
+    # 共有相手は保護者だけが決める
+    assert k.post(f"/api/students/{kid}/invites", json={"kind": "teacher"}).status_code == 403
+    link = k.get(f"/api/students/{kid}?today={TODAY}").json()["links"][0]
+    assert link["fixed"] and k.delete(f"/api/links/{link['id']}").status_code == 403
+    assert p.delete(f"/api/links/{link['id']}").status_code == 400
+    assert share(p, kid, t, "teacher").status_code == 200
+    assert t.get(f"/api/students/{kid}?today={TODAY}").json()["name"] == "たろう"
+    assert t.post("/api/children", json={"login": "kid2", "name": "x", "password": "password1"}).status_code == 403
+
+
+def test_invites_are_single_use_and_role_bound(make):
+    s, t, p = make("stu1"), make("tea1", "teacher"), make("par1", "parent")
+    code = s.post(f"/api/students/{s.uid}/invites", json={"kind": "teacher"}).json()["code"]
+    assert p.post("/api/redeem", json={"code": code}).status_code == 400
+    assert t.post("/api/redeem", json={"code": code}).status_code == 200
+    assert t.post("/api/redeem", json={"code": code}).status_code == 404
+
+
+def test_photo_score_and_bad_uploads(make, wav):
+    s = make("stu1")
+    up = lambda name, data: s.post(f"/api/students/{s.uid}/pieces", files={"file": (name, data)})
+    r = up("ブルグミュラー.png", b"\x89PNG\r\n\x1a\n" + b"0" * 50)
+    pid = r.json()["id"]
+    d = s.get(f"/api/pieces/{pid}").json()
+    assert d["kind"] == "file" and d["title"] == "ブルグミュラー"
+    rid = record(s, pid, wav).json()["id"]
+    assert s.get(f"/api/practices/{rid}").json()["result"] is None
+    assert up("x.html", b"<html><script>alert(1)</script></html>").status_code == 422
+    assert up("x.xml", b"").status_code == 422
+    pid = add_piece(s, s.uid)
+    assert record(s, pid, b"not audio").status_code == 422
+    assert record(s, pid, wav, first=5, last=2).status_code == 422
+    assert record(s, pid, wav, last=99).status_code == 422
+
+
+def test_manual_log_and_habit(make):
+    s = make("stu1")
+    day = lambda n: (date.fromisoformat(TODAY) - timedelta(days=n)).isoformat()
+    for n in (0, 1, 2, 5):
+        assert s.post(f"/api/students/{s.uid}/log", json={"day": day(n), "minutes": 20}).status_code == 200
+    h = s.get(f"/api/students/{s.uid}?today={TODAY}").json()["habit"]
+    assert h["streak"] == 3 and sum(c["minutes"] for c in h["calendar"]) == 80
+    assert s.post(f"/api/students/{s.uid}/log", json={"day": day(-9), "minutes": 20}).status_code == 422
+    assert s.post(f"/api/students/{s.uid}/log", json={"day": TODAY, "minutes": 0}).status_code == 422
+
+
+def take(i, scores, hand="both", total=None):
+    total = total if total is not None else round(sum(scores) / len(scores))
+    return {"id": i, "day": f"2026-01-{i:02}", "hand": hand, "result": {
+        "ok": True, "bpm": 80, "target_bpm": 100, "restarts": 0, "stops": 0,
+        "scores": dict(total=total, pitch=total, rhythm=total, melody=total, chord=None, flow=total),
+        "measures": [{"i": k, "score": v, "pitch": v} for k, v in enumerate(scores) if v is not None]}}
+
+
+def test_growth():
+    takes = [take(1, [50, 60, 70]), take(2, [55, 90, 72]), take(3, [99, 99, 99], "right"), take(4, [88, 91, 75])]
+    p = growth.progress(4, 2, takes)
+    assert p["measures"] == [88, 91, 75, None] and p["mastered"] == 2 and p["percent"] == 50
+    # 片手だけでは仕上がりにならない
+    assert growth.progress(3, 2, [takes[2]])["mastered"] == 0
+    assert growth.progress(3, 1, [takes[2]])["mastered"] == 3
+    c = growth.compare(takes[3], takes[:3])
+    assert c["practice_id"] == 2 and c["better"] == [0] and c["worse"] == []
+    t = growth.trend(takes)
+    assert t["count"] == 3 and t["rows"]["total"]["delta"] == 25 and t["level"] == "大きく伸びています"
+    assert growth.trend(takes[:1]) is None
+    assert growth.spans([3, 4, 5, 8], [str(i + 1) for i in range(10)]) == "4〜6、9 小節"
+    a = growth.advice(takes[3], c, ["1", "2", "3", "4"], 2)
+    assert "3 小節" in a["next"][0]

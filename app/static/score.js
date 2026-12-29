@@ -1,0 +1,81 @@
+import { h, level, hanamaru } from "./ui.js";
+
+let loading;
+const library = () => loading ??= new Promise((ok, ng) => {
+  const el = h("script", { src: "vendor/opensheetmusicdisplay.min.js" });
+  el.onload = ok;
+  el.onerror = () => { loading = null; ng(new Error("楽譜を表示する部品を読み込めませんでした。再読み込みしてください。")); };
+  document.head.append(el);
+});
+
+// 楽譜を描き、小節ごとに押せる色つきの枠を重ねる。
+export function scoreView(piece, { values = [], onpick, notes = [] } = {}) {
+  const box = h("div", { class: "score" });
+  const url = `/api/pieces/${piece.id}/score`;
+  const view = { el: box, now() {}, select() {} };
+  if (piece.kind === "file") {
+    box.append(piece.mime === "application/pdf" ? h("iframe", { src: url, title: "楽譜" }) : h("img", { src: url, alt: "楽譜" }));
+    return view;
+  }
+  const paper = h("div", { class: "osmd" }), layer = h("div");
+  const wait = h("p", { class: "soft" }, "楽譜を開いています…");
+  box.append(wait, paper);
+  let bars = [], selected = null, current = null;
+  view.now = (i) => {
+    if (i === current) return;
+    bars[current]?.classList.remove("now");
+    bars[current = i]?.classList.add("now");
+  };
+  view.select = (i, scroll) => {
+    bars[selected]?.classList.remove("sel");
+    bars[selected = i]?.classList.add("sel");
+    if (scroll) bars[i]?.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  };
+  (async () => {
+    try {
+      const [, xml] = await Promise.all([library(), fetch(url).then((r) => { if (!r.ok) throw new Error("楽譜を読み込めませんでした。"); return r.text(); })]);
+      const osmd = new window.opensheetmusicdisplay.OpenSheetMusicDisplay(paper, {
+        autoResize: false, backend: "svg", drawTitle: false, drawPartNames: false, drawingParameters: "compact", autoBeam: true,
+        autoGenerateMultipleRestMeasuresFromRestMeasures: false });
+      await osmd.load(xml);
+      const draw = () => {
+        if (!paper.isConnected) return;
+        osmd.zoom = paper.clientWidth < 600 ? .62 : .85;
+        layer.remove();
+        osmd.render();
+        wait.remove();
+        const k = 10 * osmd.zoom;
+        bars = [];
+        layer.replaceChildren();
+        osmd.GraphicSheet.MeasureList.forEach((staves, i) => {
+          const m = staves.filter(Boolean);
+          if (!m.length || i >= piece.meta.measures) return;
+          const a = m[0].PositionAndShape, z = m.at(-1).PositionAndShape;
+          const pos = { left: a.AbsolutePosition.x * k + "px", top: (a.AbsolutePosition.y - 1.5) * k + "px" };
+          const width = a.Size.width * k, v = values[i];
+          bars[i] = h("button", { type: "button", class: `bar s${level(v)}${notes.includes(i) ? " noted" : ""}`,
+            "aria-label": `${piece.meta.numbers[i]}小節${v == null ? "" : ` ${v}点`}${notes.includes(i) ? " コメントあり" : ""}`, title: v == null ? null : `${v}点`,
+            style: { ...pos, width: width + "px", height: (z.AbsolutePosition.y - a.AbsolutePosition.y + 7) * k + "px" },
+            onclick: () => onpick?.(i) });
+          layer.append(bars[i]);
+          const top = parseFloat(pos.top) - 18 + "px";
+          if (v >= 85) layer.append(h("span", { class: "mark", style: { left: parseFloat(pos.left) + width - 34 + "px", top } }, hanamaru(22)));
+        });
+        paper.append(layer);
+        if (selected != null) view.select(selected);
+      };
+      draw();
+      let width = paper.clientWidth, t;
+      new ResizeObserver(() => {
+        if (Math.abs(paper.clientWidth - width) < 8) return;
+        clearTimeout(t);
+        t = setTimeout(() => { width = paper.clientWidth; draw(); }, 200);
+      }).observe(box);
+    } catch (e) {
+      wait.textContent = e.message || "楽譜を表示できませんでした。";
+      wait.className = "error";
+      if (!wait.isConnected) box.prepend(wait);
+    }
+  })();
+  return view;
+}
