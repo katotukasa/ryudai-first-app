@@ -36,17 +36,23 @@ python3 -m venv .venv
 | `SECURE_COOKIES` | `1` で https 専用の Cookie にする |
 | `QUOTA_MB` | 生徒 1 人が使える容量。既定は 3000 |
 
-## 公開する
+## Cloudflare に公開する
 
-`Dockerfile` と Fly.io 用の `fly.toml`（東京、保存領域つき、使わない間は自動停止）があります。楽譜の読み取りはメモリを 2GB 近く使うので、4GB の構成にしています。
+`cloudflare/` に設定があります。画面は Workers、アプリ本体は Containers、データは R2 に置きます。Workers の有料プランと、R2 の有効化が必要です。
 
 ```sh
-fly launch --copy-config --no-deploy     # アプリ名を決める
-fly secrets set SIGNUP_CODE=好きな合言葉   # 先生にだけ伝える
-fly deploy --ha=false
+cd cloudflare && npm install
+npx wrangler r2 bucket create piano-note   # 初回だけ
+npx wrangler deploy                        # Docker が必要
+npx wrangler secret put SIGNUP_CODE        # 登録コード。設定するまで登録は受け付けない
 ```
 
-データは SQLite なので、サーバーは必ず 1 台で動かしてください。
+- コンテナのディスクは止まると消えるので、変更のたびに録音・楽譜とデータベースを R2 に送り、起動時に戻します（`app/remote.py`）。
+- 10 分使わないと止まり、次に開いたときに起動します。
+- データベースは毎日 `backup/` に写し、7 日分を残します。
+- データは SQLite なので、サーバーは必ず 1 台で動かしてください。
+
+`Dockerfile` だけを使い、消えないディスクを `/data` につなげば、ほかのサーバーでも動きます。
 
 ## 楽譜の読み取り
 
@@ -88,6 +94,5 @@ homr の作者は、学習に使ったデータの一部に「非商用の研究
 
 ## だれでも登録できるようにする前に必要なこと
 
-- 保存領域の定期バックアップ
 - 子どもの録音を預かるための、プライバシーポリシーと保護者の同意
 - 迷惑な登録への対策（メール確認など）。今は `SIGNUP_CODE` で登録者を絞る前提です

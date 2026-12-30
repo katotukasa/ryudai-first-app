@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, StringConstraints
 
-from . import analysis, db, growth, omr, score as sc
+from . import analysis, db, growth, omr, remote, score as sc
 
 HERE = Path(__file__).resolve().parent
 COOKIE, SESSION_DAYS, INVITE_DAYS = "session", 60, 7
@@ -35,6 +35,8 @@ async def lifespan(_):
     db.init()
     omr.resume()
     yield
+    if remote.on():
+        remote.flush(db.data_dir() / "app.db")
 
 
 app = FastAPI(title="ピアノ練習ノート", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -513,8 +515,7 @@ def student_files(con, student_id: int) -> list[str]:
 
 
 def check_quota(con, student_id: int) -> None:
-    used = sum(db.file_path(n).stat().st_size for n in student_files(con, student_id)
-               if n and db.file_path(n).exists())
+    used = sum(db.file_size(n) for n in student_files(con, student_id) if n)
     if used > QUOTA:
         raise HTTPException(413, "保存できる容量がいっぱいです。使わない録音や曲を削除してください。")
 

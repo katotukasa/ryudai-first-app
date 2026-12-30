@@ -5,6 +5,8 @@ import sqlite3
 import uuid
 from pathlib import Path
 
+from . import remote
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(
   id INTEGER PRIMARY KEY, login TEXT NOT NULL UNIQUE COLLATE NOCASE, name TEXT NOT NULL,
@@ -55,6 +57,8 @@ def data_dir() -> Path:
 
 def init() -> None:
     (data_dir() / "files").mkdir(parents=True, exist_ok=True)
+    if remote.on():
+        remote.restore(data_dir() / "app.db")
     con = connect()
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript(SCHEMA)
@@ -84,8 +88,19 @@ def _upgrade(con) -> None:
                 pass
 
 
+class Connection(sqlite3.Connection):
+    """変更を確定したら、保存領域にも送る。"""
+    sent = 0
+
+    def commit(self):
+        super().commit()
+        if remote.on() and self.total_changes != self.sent:
+            self.sent = self.total_changes
+            remote.push(data_dir() / "app.db")
+
+
 def connect() -> sqlite3.Connection:
-    con = sqlite3.connect(data_dir() / "app.db", timeout=15, check_same_thread=False)
+    con = sqlite3.connect(data_dir() / "app.db", timeout=15, check_same_thread=False, factory=Connection)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys=ON")
     return con
@@ -94,14 +109,27 @@ def connect() -> sqlite3.Connection:
 def save_file(data: bytes, suffix: str) -> str:
     name = uuid.uuid4().hex + suffix
     (data_dir() / "files" / name).write_bytes(data)
+    if remote.on():
+        remote.put_file(name, data)
     return name
 
 
 def file_path(name: str) -> Path:
-    return data_dir() / "files" / name
+    """手元のファイルの場所。なければ保存領域から取り寄せる。"""
+    path = data_dir() / "files" / name
+    if remote.on() and name and not path.exists():
+        remote.get_file(name, path)
+    return path
+
+
+def file_size(name: str) -> int:
+    path = data_dir() / "files" / name
+    return remote.sizes.get(name, 0) if remote.on() else path.stat().st_size if path.exists() else 0
 
 
 def drop_files(names) -> None:
     for n in names:
         if n:
-            file_path(n).unlink(missing_ok=True)
+            (data_dir() / "files" / n).unlink(missing_ok=True)
+            if remote.on():
+                remote.drop_file(n)

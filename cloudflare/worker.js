@@ -1,0 +1,111 @@
+// 画面を配り、/api をコンテナに渡す。コンテナからの保存は R2 に取り次ぐ（app/remote.py の相手）。
+import { Container, ContainerProxy, getContainer } from "@cloudflare/containers";
+
+export { ContainerProxy };
+
+const DB = "db/app.db.gz", KEEP_DAYS = 7;
+
+async function* list(bucket, prefix) {
+  let cursor;
+  do {
+    const page = await bucket.list({ prefix, cursor });
+    yield* page.objects;
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+}
+
+async function store(req, env) {
+  const reply = (body, status = 200, etag = "") => new Response(body, { status, headers: { "X-Store": "1", "X-Etag": etag } });
+  const body = () => {
+    const { readable, writable } = new FixedLengthStream(+req.headers.get("X-Size"));
+    const sent = req.body ? req.body.pipeTo(writable) : writable.close();
+    sent.catch(() => {});
+    return readable;
+  };
+  const { pathname } = new URL(req.url), bucket = env.STORE;
+
+  if (pathname === "/db") {
+    if (req.method === "GET") {
+      const o = await bucket.get(DB);
+      return o ? reply(o.body, 200, o.etag) : reply(null, 404);
+    }
+    if (req.method === "PUT") {
+      // 読んだときから変わっていなければ書く
+      const seen = req.headers.get("X-If-Etag");
+      const o = await bucket.put(DB, body(), { onlyIf: seen === "none" ? { etagDoesNotMatch: "*" } : { etagMatches: seen } });
+      return o ? reply(null, 200, o.etag) : reply(null, 412, (await bucket.head(DB))?.etag);
+    }
+  }
+  if (pathname === "/files" && req.method === "GET") {
+    const sizes = {};
+    for await (const o of list(bucket, "files/")) sizes[o.key.slice(6)] = o.size;
+    return reply(JSON.stringify(sizes));
+  }
+  if (/^\/files\/[0-9a-f]{32}\.\w+$/.test(pathname)) {
+    const key = pathname.slice(1);
+    if (req.method === "GET") {
+      const o = await bucket.get(key);
+      return o ? reply(o.body, 200, o.etag) : reply(null, 404);
+    }
+    if (req.method === "PUT") return reply(null, 200, (await bucket.put(key, body())).etag);
+    if (req.method === "DELETE") { await bucket.delete(key); return reply(null); }
+  }
+  return reply(null, 400);
+}
+
+export class Piano extends Container {
+  defaultPort = 8000;
+  sleepAfter = "10m";
+  enableInternet = false;
+  pingEndpoint = "localhost/api/health";
+  envVars = {
+    STORE_URL: "http://store.internal",
+    // 登録コードを決めるまでは、だれも登録できない
+    SIGNUP_CODE: this.env.SIGNUP_CODE || crypto.randomUUID(),
+  };
+
+  // 既定では、8 秒以内にアプリが応答しないと、起動待ちから戻らなくなることがある
+  startAndWaitForPorts(ports, cancel, options) {
+    return super.startAndWaitForPorts(ports, { ...cancel, instanceGetTimeoutMS: 90_000, portReadyTimeoutMS: 90_000 }, options);
+  }
+}
+Piano.outboundByHost = { "store.internal": store };
+
+const HEADERS = {
+  "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+    + "media-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "same-origin",
+  "Strict-Transport-Security": "max-age=31536000",
+};
+
+export default {
+  async fetch(req, env) {
+    const url = new URL(req.url);
+    if (!url.pathname.startsWith("/api/")) {
+      const page = await env.ASSETS.fetch(req), res = new Response(page.body, page);
+      for (const k in HEADERS) res.headers.set(k, HEADERS[k]);
+      return res;
+    }
+    const headers = new Headers(req.headers);
+    headers.set("X-Forwarded-For", req.headers.get("CF-Connecting-IP") || "");
+    headers.set("X-Forwarded-Proto", "https");
+    try {
+      const res = await getContainer(env.PIANO).fetch(new Request(req, { headers }));
+      // コンテナの起動に失敗したときは、アプリの JSON ではない文が返る
+      if (res.status < 500 || res.headers.get("Content-Type")?.startsWith("application/json")) return res;
+      console.error(res.status, await res.text());
+    } catch (e) {
+      console.error(e);
+    }
+    return Response.json({ detail: "サーバーが応答しませんでした。少し待ってから、もう一度お試しください。" }, { status: 503 });
+  },
+
+  // 毎日 1 回、データベースを写しておく
+  async scheduled(event, env) {
+    const now = await env.STORE.get(DB);
+    if (now) await env.STORE.put(`backup/${new Date(event.scheduledTime).toISOString().slice(0, 10)}.db.gz`, await now.arrayBuffer());
+    for await (const o of list(env.STORE, "backup/"))
+      if (event.scheduledTime - o.uploaded > (KEEP_DAYS - .5) * 864e5) await env.STORE.delete(o.key);
+  },
+};

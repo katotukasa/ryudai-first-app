@@ -1,0 +1,23 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "piano-note",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": { "directory": "../app/static", "binding": "ASSETS", "run_worker_first": true },
+  "containers": [{
+    "name": "piano-note",
+    "class_name": "Piano",
+    "image": "../Dockerfile",
+    "image_build_context": "..",
+    "instance_type": "standard-2",
+    "max_instances": 1,
+    "constraints": { "regions": ["APAC"] }
+  }],
+  "durable_objects": { "bindings": [{ "name": "PIANO", "class_name": "Piano" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Piano"] }],
+  "r2_buckets": [{ "binding": "STORE", "bucket_name": "piano-note" }],
+  "triggers": { "crons": ["23 18 * * *"] },
+  "observability": { "enabled": true }
+}
