@@ -70,7 +70,7 @@ export const field = (label, input, hint) => h("label", {}, label, hint && h("sm
 export const submit = (text, cls = "main") => h("div", {}, h("button", { class: `btn ${cls}` }, text));
 export const input = (name, props = {}) => h("input", { name, ...props });
 export const radios = (legend, name, options, value) => h("fieldset", { class: "pick" }, h("legend", {}, legend),
-  options.map(([v, text]) => h("label", {}, h("input", { type: "radio", name, value: String(v), checked: v === value }), text)));
+  options.map(([v, text]) => h("label", {}, h("input", { type: "radio", name, required: true, value: String(v), checked: v === value }), text)));
 
 export const HAND = { both: "両手", right: "右手", left: "左手" };
 export const SKILLS = { pitch: "音の正確さ", rhythm: "リズム", melody: "メロディ", chord: "和音", flow: "流れ・テンポ" };

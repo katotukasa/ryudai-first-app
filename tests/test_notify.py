@@ -252,3 +252,34 @@ def test_failed_digest_is_retried_then_dropped(lesson, box, wav, monkeypatch):  
         notify.run_due(now)
         now += 100000
     assert len(tries) == notify.TRIES
+
+
+def test_address_is_required_to_register(make, box, monkeypatch):
+    c, body = make(), {"login": "aoi", "name": "葵", "password": "password1", "role": "student"}
+    ok(c.post("/api/register", json=body), 422)
+    ok(c.post("/api/register", json={**body, "email": "ちがう"}), 422)
+    monkeypatch.setenv("SIGNUP_CODE", "x-1")
+    ok(c.post("/api/register", json={**body, "email": "mama@example.com", "email_parent": True}))
+    me = ok(c.get("/api/me"))
+    # コードなしの生徒が入れたアドレスには、まだ何も送らない
+    assert me["pending"] and me["email_draft"] == "mama@example.com" and me["email_new_parent"] and me["email"] is None and me["email_new"] is None
+    ok(c.post("/api/me/email", json={"email": "mama@example.com"}), 403)
+    assert box == []
+    ok(c.post("/api/redeem", json={"code": "x-1"}))
+    ok(c.post("/api/me/email", json={"email": "mama@example.com", "parent": True}))
+    assert "お子さまが" in box[-1][2]
+    # 先生が parent と送っても、保護者のアドレスとは扱わない
+    t = make()
+    ok(t.post("/api/register", json={**body, "login": "teach1", "role": "teacher", "signup_code": "x-1", "email": "t@example.com", "email_parent": True}))
+    assert not ok(t.get("/api/me"))["email_new_parent"]
+
+
+def test_giving_up_a_change_keeps_the_old_address(make, box):
+    c = make("mama", "parent")
+    register(c, box, "old@example.com")
+    ok(c.post("/api/me/email", json={"email": "new@example.com"}))
+    ok(c.delete("/api/me/email"))
+    me = ok(c.get("/api/me"))
+    assert me["email"] == "old@example.com" and me["email_draft"] is None
+    ok(c.delete("/api/me/email"))
+    assert ok(c.get("/api/me"))["email"] is None

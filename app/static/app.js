@@ -69,21 +69,34 @@ async function newsPage(live) {
 }
 
 // 通知先のメールアドレス。子どものアカウントの分は保護者に届く
-function mailSheet(done) {
+// 通知先は全員に登録してもらう。届かなくて先へ進めないことがないよう、アドレスを入れたあとの確認は後回しにできる
+let mailLater = false;
+const needsMail = () => me.mail && !me.managed && !me.pending && !me.email && !me.parent_mail && !mailLater;
+const whose = (value) => radios("だれのアドレス", "whose", [["parent", "保護者"], ["me", "自分"]], value);
+const WHOSE = "お子さまの場合は、保護者のアドレスをおすすめします。先生のコメントに、保護者の方が気づけます。";
+function mailPage() {
+  const later = h("p", {}, h("button", { class: "link", type: "button", onclick: () => { mailLater = true; route(); } }, "あとで確認する"), h("span", { class: "small soft" }, "　確認が済むまで、メールは届きません。"));
+  later.hidden = !me.email_draft;
+  main.replaceChildren(greet("お知らせの届け先", me.role === "teacher" ? "生徒が録音すると、メールでお知らせします。" : "先生のコメントが届くと、メールでお知らせします。"),
+    h("div", { class: "stack", style: { maxWidth: "36rem" } }, mailSheet(() => route(), () => { later.hidden = false; }), later));
+}
+function mailSheet(done, failed) {
   if (!me.mail || me.pending) return "";
   const what = me.role === "teacher" ? "担当の生徒の新しい録音" : "先生のコメント";
   if (me.managed) return sheet("メールでの通知", h("p", {}, me.parent_mail ? "先生のコメントは、保護者のメールアドレスに届きます。" : "先生のコメントは、保護者のメールアドレスに届きます。まだアドレスが登録されていないので、保護者の画面で登録してもらってください。"));
   const again = async () => { me = await get("/me"); done(); };
   const off = (label) => h("button", { class: "link", type: "button", onclick: act(async () => { await del("/me/email"); toast("通知先を外しました。"); await again(); }) }, label);
-  const ask = () => form({}, async (f) => { await post("/me/email", { email: f.get("email"), parent: f.get("whose") === "parent" }); toast("確認コードを送りました。"); await again(); },
-    me.role === "student" && radios("だれのアドレス", "whose", [["me", "自分"], ["parent", "保護者"]], me.email_parent ? "parent" : "me"),
-    me.role === "student" && h("p", { class: "small soft" }, "自分のアドレスがないときは、保護者のアドレスでもかまいません。"),
-    field("メールアドレス", input("email", { type: "email", required: true, maxlength: 254, autocomplete: "email" }), "確認コードを送ります。通知のほかには使いません"), submit("確認コードを送る"));
+  const ask = () => form({}, async (f) => { 
+      try { await post("/me/email", { email: f.get("email"), parent: f.get("whose") === "parent" }); } catch (e) { if (e.status === 502 || e.status === 429) failed?.(); throw e; }
+      toast("確認コードを送りました。"); await again(); },
+    me.role === "student" && whose(me.email || me.email_draft ? (me.email_draft ? me.email_new_parent : me.email_parent) ? "parent" : "me" : null),
+    me.role === "student" && h("p", { class: "small soft" }, WHOSE),
+    field("メールアドレス", input("email", { type: "email", required: true, maxlength: 254, autocomplete: "email", value: me.email_draft || "" }), "確認コードを送ります。通知のほかには使いません"), submit("確認コードを送る"));
   if (me.email_new) return sheet("メールでの通知", form({}, async (f) => { await post("/me/email/verify", { code: f.get("code") }); toast("メールで通知します。"); await again(); },
     h("p", {}, `${me.email_new} に送った 6 けたの確認コードを${me.email_new_parent ? "保護者に聞いて、" : ""}入力してください。届かないときは、迷惑メールも確かめてください。`),
-    field("確認コード", input("code", { required: true, inputmode: "numeric", autocomplete: "one-time-code", maxlength: 7 })), submit("確認する")), h("p", {}, off("やめる")));
+    field("確認コード", input("code", { required: true, inputmode: "numeric", autocomplete: "one-time-code", maxlength: 7 })), submit("確認する")), h("p", {}, off("アドレスを入れ直す")));
   if (me.email) return sheet("メールでの通知", h("p", {}, `${what}を ${me.email}${me.email_parent ? "（保護者）" : ""} に送ります。`), h("p", { class: "small soft" }, me.role === "teacher" ? "30 分ごとに 1 通にまとめて送ります。先にアプリで開いたものは送りません。" : "書かれてから 2 分ほど待って、まとめて送ります。先にアプリで読んだものは送りません。"),
-    h("details", {}, h("summary", {}, "アドレスを変える"), ask()), h("p", {}, off("メールでの通知を止める")));
+    h("details", {}, h("summary", {}, "アドレスを変える"), ask()), h("p", {}, off("このアドレスを外す")));
   return sheet("メールでの通知", h("p", {}, `${what}が届いたら、メールでもお知らせします。`), me.parent_mail && h("p", {}, "保護者のアドレスには、もう届くようになっています。自分でも受け取りたいときだけ登録してください。"), ask());
 }
 
@@ -101,15 +114,17 @@ async function gate(live) {
   const config = await get("/config").catch(() => ({}));
   if (!live()) return;
   const body = h("div");
-  const enter = async (code) => { me = await get("/me"); header(); code ? showRecovery(code) : go("#/"); };
+  const enter = async (code) => { me = await get("/me"); mailLater = false; header(); code ? showRecovery(code) : go("#/"); };
   const val = (f, k) => f.get(k).trim();
   const id = () => field("ログイン ID", input("login", { required: true, autocomplete: "username", autocapitalize: "none", pattern: "[A-Za-z0-9_.\\-]{3,30}", title: "半角の英数字 3〜30 文字" }), "半角の英数字 3〜30 文字");
   // 生徒は、コードをあとから入れられる
   const signup = input("signup_code", { autocomplete: "off" }), signupHint = h("small"), signupName = h("span");
   const whoIs = radios("使う人", "role", [["student", "ピアノを習う人"], ["parent", "保護者"], ["teacher", "ピアノの先生"]], "student");
+  const mailOf = whose(null), mailHint = h("p", { class: "small soft" }, WHOSE);
   whoIs.onchange = () => {
     const student = whoIs.querySelector("[value=student]").checked;
     signup.required = !student;
+    mailOf.hidden = mailOf.disabled = mailHint.hidden = !student;
     signupName.textContent = student ? "登録コード（あとからでも入力できます）" : "登録コード";
     signupHint.textContent = student ? "先生がいない方は、運営者から受け取った登録コードを入力してください。先生に習っている方は、空のまま登録して、あとで先生のコードを入力できます" : "試験公開中です。運営者から受け取ったコードを入力してください";
   };
@@ -119,12 +134,17 @@ async function gate(live) {
       id(), field("パスワード", input("password", { type: "password", required: true, autocomplete: "current-password" })), submit("ログイン"),
       h("div", {}, h("button", { class: "link", type: "button", onclick: () => open("reset") }, "パスワードを忘れたとき")))],
     join: ["はじめて使う", () => form({}, async (f) => {
-      const r = await post("/register", { login: val(f, "login"), name: val(f, "name"), password: f.get("password"), role: f.get("role"), signup_code: f.get("signup_code") || "" });
+      const r = await post("/register", { login: val(f, "login"), name: val(f, "name"), password: f.get("password"), role: f.get("role"), signup_code: f.get("signup_code") || "",
+        ...(config.mail && { email: val(f, "email"), email_parent: f.get("whose") === "parent" }) });
+      // コードなしの生徒には、使い始めるときに確認コードを送る
+      if (config.mail && (f.get("role") !== "student" || val(f, "signup_code")))
+        await post("/me/email", { email: val(f, "email"), parent: f.get("whose") === "parent" }).catch((e) => toast(e.message));
       await enter(r.recovery);
     }, whoIs,
       h("p", { class: "small soft" }, "小さなお子さまの場合は、先に保護者が登録し、その中でお子さまのアカウントを作ってください。"),
       field("名前", input("name", { required: true, maxlength: 40, autocomplete: "name" }), "先生や家族に表示されます"), id(),
       field("パスワード", input("password", { type: "password", required: true, minlength: 8, autocomplete: "new-password" }), "8 文字以上"),
+      config.mail && [mailOf, mailHint, field("メールアドレス", input("email", { type: "email", required: true, maxlength: 254, autocomplete: "email" }), "お知らせを送ります。ほかの人には表示しません")],
       config.signup_code && h("label", {}, signupName, signupHint, signup), submit("登録する"))],
   };
   const resetForm = () => form({}, async (f) => {
@@ -155,7 +175,7 @@ function codeSheet(hint, only, title = "招待コードを使う") {
   const ask = () => box.replaceChildren(form({}, async (f) => {
     const code = f.get("code"), r = await post("/redeem", { code });
     if (r.class) return confirmClass(code, r);
-    if (r.approved) { toast("使い始められます。"); route(); return; }
+    if (r.approved) { toast("使い始められます。"); me = await get("/me"); route(); return; }
     toast("つながりました。");
     go(r.school_id ? `#/school/${r.school_id}` : `#/s/${r.student_id}`);
   }, field(me.pending ? "コード" : "招待コード", input("code", { required: true, autocomplete: "off", autocapitalize: "characters" }), hint), submit("次へ")));
@@ -306,6 +326,7 @@ async function studentPage(live, id) {
   if (!live()) return;
   if (me.role === "student") me = await get("/me");
   if (!live()) return;
+  if (needsMail()) return mailPage();
   if (me.pending) return main.replaceChildren(
     greet("ようこそ", "コードを入力すると、楽譜の追加や録音を始められます。"),
     ...askedSheet().map((x) => h("div", { style: { marginBottom: "1.5rem" } }, x)), h("div", { class: "cols even" }, codeSheet("先生がいる方は、先生から受け取ったクラスコード（8 文字）。先生がいない方は、登録コード", id, "コードを入力する"),
@@ -768,6 +789,7 @@ async function route() {
     if (hash === "#/about") { aboutPage(); return; }
     me ??= await get("/me");
     header();
+    if (needsMail() && hash !== "#/me") { mailPage(); return; }
     const hit = routes.find(([re]) => re.test(hash));
     if (hit) await hit[1](live, +hash.match(hit[0])[1]);
     else if (me.role === "student") await studentPage(live, me.id);

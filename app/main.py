@@ -140,7 +140,13 @@ class NewChild(BaseModel):
     password: Password
 
 
+Email = Annotated[str, StringConstraints(strip_whitespace=True, max_length=254,
+                                         pattern=r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~\-]+@[A-Za-z0-9\-]+(\.[A-Za-z0-9\-]+)+$")]
+
+
 class NewUser(NewChild):
+    email: Email | None = None      # メールを送れるときは必須
+    email_parent: bool = False      # 生徒が、保護者のアドレスを入れた
     signup_code: Annotated[str, StringConstraints(max_length=100)] = ""
     role: Literal["student", "teacher", "parent"]
 
@@ -215,8 +221,12 @@ def register(body: NewUser, request: Request, response: Response, con: DB):
     pending = bool(os.environ.get("SIGNUP_CODE")) and body.role == "student" and not body.signup_code.strip()
     if not pending and not signup_ok(body.signup_code):
         raise HTTPException(403, "登録コードが違います。試験公開中のため、登録には運営者から受け取ったコードが必要です。")
+    if notify.on() and not body.email:
+        raise HTTPException(422, "お知らせを受け取るメールアドレスを入力してください。")
     uid = add_user(con, body, body.role)
-    con.execute("UPDATE users SET pending=? WHERE id=?", (pending, uid))
+    # アドレスは控えるだけ。確認コードは、使い始められるようになってから /api/me/email で送る
+    con.execute("UPDATE users SET pending=?,email_new=?,email_new_parent=? WHERE id=?",
+                (pending, body.email, body.email_parent and body.role == "student", uid))
     start_session(con, request, response, uid)
     return {"recovery": new_recovery(con, uid)}
 
@@ -432,6 +442,7 @@ def me(user: User, con: DB):
     return {"id": user["id"], "name": user["name"], "role": user["role"], "login": user["login"],
             "managed": user["managed_by"] is not None, "pending": bool(user["pending"]), "mail": notify.on(), "email": user["email"],
             "email_new": user["email_new"] if (user["email_expires"] or 0) > time.time() else None,
+            "email_draft": user["email_new"],  # 入力したまま、まだ確認の済んでいないアドレス
             "email_parent": bool(user["email_parent"]), "email_new_parent": bool(user["email_new_parent"]),
             # 保護者のアカウントに通知先があるか（アドレスそのものは見せない）
             "parent_mail": user["role"] == "student" and con.execute(
@@ -441,8 +452,7 @@ def me(user: User, con: DB):
 
 
 class EmailBody(BaseModel):
-    email: Annotated[str, StringConstraints(strip_whitespace=True, max_length=254,
-                                            pattern=r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~\-]+@[A-Za-z0-9\-]+(\.[A-Za-z0-9\-]+)+$")]
+    email: Email
     parent: bool = False   # 自分のアドレスを持たない生徒が、保護者のアドレスを入れた
 
 
@@ -460,7 +470,7 @@ def set_email(body: EmailBody, user: User, con: DB):
         raise HTTPException(403, "このアカウントへのコメントは、保護者のメールアドレスに届きます。")
     throttle(f"mail:{user['id']}", 5, 3600)
     throttle(f"mailto:{body.email.lower()}", 3, 3600)
-    throttle("mail-all", 200, 86400)
+    throttle("mail-all", 600, 86400)
     parent = body.parent and user["role"] == "student"
     code = "".join(secrets.choice("0123456789") for _ in range(6))
     try:
@@ -488,6 +498,9 @@ def verify_email(body: EmailCode, user: User, con: DB):
 
 @app.delete("/api/me/email")
 def drop_email(user: User, con: DB):
+    if user["email"] and user["email_new"]:  # 変更の途中なら、変更だけをやめる
+        con.execute("UPDATE users SET email_new=NULL,email_code=NULL,email_expires=NULL WHERE id=?", (user["id"],))
+        return {"ok": True}
     con.execute("UPDATE users SET email=NULL,email_parent=0,email_new=NULL,email_code=NULL,email_expires=NULL WHERE id=?", (user["id"],))
     con.execute("DELETE FROM outbox WHERE user_id=?", (user["id"],))
     con.execute("UPDATE arrivals SET due=NULL WHERE user_id=?", (user["id"],))

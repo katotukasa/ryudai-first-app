@@ -14,7 +14,8 @@ def make(tmp_path, monkeypatch):
     def _make(login=None, role="student"):
         c = TestClient(main.app)
         if login:
-            r = c.post("/api/register", json={"login": login, "name": login, "password": "password1", "role": role})
+            r = c.post("/api/register", json={"login": login, "name": login, "password": "password1", "role": role,
+                                                "email": f"{login}@example.com"})
             assert r.status_code == 200, r.text
             c.uid = c.get("/api/me").json()["id"]
         return c
