@@ -71,7 +71,7 @@ export class Piano extends Container {
   pingEndpoint = "localhost/api/health";
   envVars = {
     STORE_URL: "http://store.internal",
-    // 登録コードを決めるまでは、だれも登録できない
+    // 登録コードを決めるまでは、先生と保護者は登録できない（生徒は登録しても何も保存できない）
     SIGNUP_CODE: this.env.SIGNUP_CODE || crypto.randomUUID(),
     MAIL: this.env.MAIL_FROM ? "1" : "",
   };

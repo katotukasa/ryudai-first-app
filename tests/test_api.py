@@ -259,8 +259,37 @@ def test_signup_code(make, monkeypatch):
     monkeypatch.setenv("SIGNUP_CODE", "lesson-2027")
     body = {"login": "hana", "name": "花", "password": "password1", "role": "student"}
     assert c.get("/api/config").json()["signup_code"]
-    assert c.post("/api/register", json=body).status_code == 403
+    for role in ("teacher", "parent"):
+        assert c.post("/api/register", json={**body, "role": role}).status_code == 403
+    assert c.post("/api/register", json={**body, "signup_code": "wrong"}).status_code == 403
     assert c.post("/api/register", json={**body, "signup_code": "lesson-2027"}).status_code == 200
+    assert not c.get("/api/me").json()["pending"]
+
+
+def test_student_enters_the_code_later(make, monkeypatch):
+    sensei = make("sensei", "teacher")
+    school = sensei.post("/api/schools", json={"name": "教室"}).json()["id"]
+    cls = sensei.post(f"/api/schools/{school}/classes", json={"name": "水曜"}).json()["id"]
+    monkeypatch.setenv("SIGNUP_CODE", "lesson-2027")
+
+    def blocked(s):
+        return [s.post(f"/api/students/{s.uid}/pieces", data={"sample": "ode"}).status_code,
+                s.post(f"/api/students/{s.uid}/log", json={"day": TODAY, "minutes": 5}).status_code]
+    a, b, c = make("stu-a"), make("stu-b"), make("stu-c")
+    for s in (a, b, c):
+        assert s.get("/api/me").json()["pending"] and blocked(s) == [403, 403]
+    assert a.post("/api/redeem", json={"code": "nope"}).status_code == 404
+    # 先生のクラスコード。確かめるだけでは使えるようにならない
+    code = sensei.get(f"/api/classes/{cls}").json()["code"]
+    assert a.post("/api/redeem", json={"code": code}).json()["class"]
+    assert blocked(a) == [403, 403]
+    assert a.post("/api/redeem", json={"code": code, "students": [a.uid]}).status_code == 200
+    # 登録コード
+    assert b.post("/api/redeem", json={"code": "Lesson 2027"}).json() == {"approved": True}
+    # 生徒の招待コードを先生が入れる
+    assert share(c, c.uid, sensei, "teacher").status_code == 200
+    for s in (a, b, c):
+        assert not s.get("/api/me").json()["pending"] and blocked(s) == [200, 200]
 
 
 def test_interrupted_reading_is_resumed_once(make, monkeypatch):

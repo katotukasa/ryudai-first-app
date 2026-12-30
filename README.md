@@ -38,7 +38,7 @@ python3 -m venv .venv
 | 環境変数 | 意味 |
 |---|---|
 | `DATA_DIR` | データの保存先 |
-| `SIGNUP_CODE` | 設定すると、登録にこのコードが必要になる（試験公開用） |
+| `SIGNUP_CODE` | 設定すると、先生と保護者の登録にこのコードが必要になる（試験公開用）。生徒はコードなしで登録でき、先生のクラスコードなどを入れるまでは何も保存できない |
 | `SECURE_COOKIES` | `1` で https 専用の Cookie にする |
 | `QUOTA_MB` | 生徒 1 人が使える容量。既定は 3000 |
 
@@ -50,7 +50,7 @@ python3 -m venv .venv
 cd cloudflare && npm install
 npx wrangler r2 bucket create piano-note   # 初回だけ
 npx wrangler deploy                        # Docker が必要。画面のファイルは bundle.js が Worker に含める
-npx wrangler secret put SIGNUP_CODE        # 登録コード。設定するまで登録は受け付けない
+npx wrangler secret put SIGNUP_CODE        # 登録コード。設定するまで先生と保護者は登録できない
 ```
 
 - コンテナのディスクは止まると消えるので、変更のたびに録音・楽譜とデータベースを R2 に送り、起動時に戻します（`app/remote.py`）。

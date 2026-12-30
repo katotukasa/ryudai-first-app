@@ -193,13 +193,30 @@ def config():
     return {"signup_code": bool(os.environ.get("SIGNUP_CODE")), "mail": notify.on()}
 
 
+def signup_ok(code: str) -> bool:
+    wanted = os.environ.get("SIGNUP_CODE")
+    return not wanted or hmac.compare_digest(clean_code(code).encode(), clean_code(wanted).encode())
+
+
+def approve(con, student_ids) -> None:
+    """先生か保護者とつながった生徒は、使い始められる。"""
+    con.executemany("UPDATE users SET pending=0 WHERE id=? AND pending", [(s,) for s in student_ids])
+
+
+def check_approved(con, student_id: int) -> None:
+    if con.execute("SELECT pending FROM users WHERE id=?", (student_id,)).fetchone()["pending"]:
+        raise HTTPException(403, "先生から受け取ったコードを入力すると、使い始められます。最初の画面で入力してください。")
+
+
 @app.post("/api/register")
 def register(body: NewUser, request: Request, response: Response, con: DB):
     throttle(f"reg:{request.client.host if request.client else ''}", 30, 3600)
-    wanted = os.environ.get("SIGNUP_CODE")
-    if wanted and not hmac.compare_digest(body.signup_code.strip().encode(), wanted.encode()):
+    # 生徒はコードなしでも登録できる。先生のコードを入れるまでは、何も保存できない
+    pending = bool(os.environ.get("SIGNUP_CODE")) and body.role == "student" and not body.signup_code.strip()
+    if not pending and not signup_ok(body.signup_code):
         raise HTTPException(403, "登録コードが違います。試験公開中のため、登録には運営者から受け取ったコードが必要です。")
     uid = add_user(con, body, body.role)
+    con.execute("UPDATE users SET pending=? WHERE id=?", (pending, uid))
     start_session(con, request, response, uid)
     return {"recovery": new_recovery(con, uid)}
 
@@ -413,7 +430,7 @@ def me(user: User, con: DB):
         "SELECT s.id,s.name,s.owner_id=t.user_id owner,(SELECT COUNT(*) FROM classes WHERE school_id=s.id) classes "
         "FROM staff t JOIN schools s ON s.id=t.school_id WHERE t.user_id=? ORDER BY s.name", (user["id"],))]
     return {"id": user["id"], "name": user["name"], "role": user["role"], "login": user["login"],
-            "managed": user["managed_by"] is not None, "mail": notify.on(), "email": user["email"],
+            "managed": user["managed_by"] is not None, "pending": bool(user["pending"]), "mail": notify.on(), "email": user["email"],
             "email_new": user["email_new"] if (user["email_expires"] or 0) > time.time() else None,
             "email_parent": bool(user["email_parent"]), "email_new_parent": bool(user["email_new_parent"]),
             # 保護者のアカウントに通知先があるか（アドレスそのものは見せない）
@@ -438,6 +455,7 @@ def set_email(body: EmailBody, user: User, con: DB):
     """通知先の候補に確認コードを送る。コードを入力するまでは、通知先にしない。"""
     if not notify.on():
         raise HTTPException(400, "メールの通知は、まだ使えません。")
+    check_approved(con, user["id"])
     if user["managed_by"]:
         raise HTTPException(403, "このアカウントへのコメントは、保護者のメールアドレスに届きます。")
     throttle(f"mail:{user['id']}", 5, 3600)
@@ -549,6 +567,9 @@ class CodeBody(BaseModel):
 def redeem(body: CodeBody, user: User, con: DB):
     throttle(f"redeem:{user['id']}", 20)
     code = clean_code(body.code)
+    if user["pending"] and signup_ok(body.code):
+        approve(con, [user["id"]])
+        return {"approved": True}
     school = con.execute("SELECT school_id FROM staff_invites WHERE code=? AND expires>?", (code, time.time())).fetchone()
     if school:
         if user["role"] != "teacher":
@@ -569,6 +590,7 @@ def redeem(body: CodeBody, user: User, con: DB):
     con.execute("INSERT OR IGNORE INTO links(student_id,viewer_id,kind) VALUES(?,?,?)",
                 (row["student_id"], user["id"], row["kind"]))
     con.execute("DELETE FROM invites WHERE code=?", (code,))
+    approve(con, [row["student_id"]])
     return {"student_id": row["student_id"]}
 
 
@@ -589,6 +611,7 @@ def join_class(con, user, c, students: list[int] | None):
     if not students or not set(students) <= {s["id"] for s in mine}:
         raise HTTPException(422, "クラスに入る人を選んでください。")
     con.executemany("INSERT OR IGNORE INTO class_students VALUES(?,?)", [(c["id"], s) for s in set(students)])
+    approve(con, students)
     return {"joined": len(set(students))}
 
 
@@ -844,6 +867,7 @@ class LogBody(BaseModel):
 @app.post("/api/students/{student_id}/log")
 def log_practice(student_id: int, body: LogBody, user: User, con: DB):
     need(access(con, user, student_id) != "teacher")
+    check_approved(con, student_id)
     if not 1 <= body.minutes <= 600:
         raise HTTPException(422, "練習時間は 1〜600 分で入力してください。")
     if body.piece_id and piece_of(con, user, body.piece_id)[0]["student_id"] != student_id:
@@ -970,6 +994,7 @@ def student_files(con, student_id: int) -> list[str]:
 
 
 def check_quota(con, student_id: int) -> None:
+    check_approved(con, student_id)
     if db.used_bytes(con, student_id) > QUOTA:
         raise HTTPException(413, "保存できる容量がいっぱいです。使わない録音や曲を削除してください。")
 
