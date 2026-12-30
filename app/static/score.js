@@ -13,7 +13,7 @@ export const pagesView = (piece) => h("div", { class: "score pages" }, Array.fro
   h("img", { src: `/api/pieces/${piece.id}/pages/${i}`, alt: `元の楽譜 ${i + 1}ページ`, loading: "lazy" })));
 
 // 楽譜を描き、小節ごとに押せる色つきの枠を重ねる。
-export function scoreView(piece, { values = [], onpick, notes = [] } = {}) {
+export function scoreView(piece, { values = [], onpick, notes = [], pins = {} } = {}) {
   const box = h("div", { class: "score" });
   const url = `/api/pieces/${piece.id}/score`;
   const view = { el: box, now() {}, select() {} };
@@ -21,7 +21,7 @@ export function scoreView(piece, { values = [], onpick, notes = [] } = {}) {
   const paper = h("div", { class: "osmd" }), layer = h("div");
   const wait = h("p", { class: "soft" }, "楽譜を開いています…");
   box.append(wait, paper);
-  let bars = [], selected = null, current = null;
+  let bars = [], selected = null, until = null, current = null;
   const off = new Set(piece.meta.skip);
   view.skip = (i) => { off.has(i) ? off.delete(i) : off.add(i); bars[i]?.classList.toggle("off", off.has(i)); return [...off]; };
   view.now = (i) => {
@@ -29,9 +29,10 @@ export function scoreView(piece, { values = [], onpick, notes = [] } = {}) {
     bars[current]?.classList.remove("now");
     bars[current = i]?.classList.add("now");
   };
-  view.select = (i, scroll) => {
-    bars[selected]?.classList.remove("sel");
-    bars[selected = i]?.classList.add("sel");
+  view.select = (i, scroll, last = i) => {
+    selected = i;
+    until = last;
+    bars.forEach((b, k) => b.classList.toggle("sel", i != null && k >= i && k <= last));
     if (scroll) bars[i]?.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   };
   (async () => {
@@ -61,11 +62,12 @@ export function scoreView(piece, { values = [], onpick, notes = [] } = {}) {
             style: { ...pos, width: width + "px", height: (z.AbsolutePosition.y - a.AbsolutePosition.y + 7) * k + "px" },
             onclick: () => onpick?.(i) });
           layer.append(bars[i]);
+          if (pins[i]) layer.append(h("span", { class: "pin on-score", "aria-hidden": "true", style: { left: pos.left, top: parseFloat(pos.top) - 20 + "px" } }, pins[i].join("・")));
           const top = parseFloat(pos.top) - 18 + "px";
           if (v >= 85) layer.append(h("span", { class: "mark", style: { left: parseFloat(pos.left) + width - 34 + "px", top } }, hanamaru(22)));
         });
         paper.append(layer);
-        if (selected != null) view.select(selected);
+        if (selected != null) view.select(selected, false, until);
       };
       draw();
       let width = paper.clientWidth, t;

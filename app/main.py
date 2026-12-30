@@ -11,6 +11,7 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -413,12 +414,18 @@ def me(user: User, con: DB):
     return {"id": user["id"], "name": user["name"], "role": user["role"], "login": user["login"],
             "managed": user["managed_by"] is not None, "mail": notify.on(), "email": user["email"],
             "email_new": user["email_new"] if (user["email_expires"] or 0) > time.time() else None,
+            "email_parent": bool(user["email_parent"]), "email_new_parent": bool(user["email_new_parent"]),
+            # 保護者のアカウントに通知先があるか（アドレスそのものは見せない）
+            "parent_mail": user["role"] == "student" and con.execute(
+                "SELECT 1 FROM links l JOIN users u ON u.id=l.viewer_id WHERE l.student_id=? AND l.kind='parent' AND u.email IS NOT NULL",
+                (user["id"],)).fetchone() is not None,
             "students": students, "schools": schools}
 
 
 class EmailBody(BaseModel):
     email: Annotated[str, StringConstraints(strip_whitespace=True, max_length=254,
                                             pattern=r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~\-]+@[A-Za-z0-9\-]+(\.[A-Za-z0-9\-]+)+$")]
+    parent: bool = False   # 自分のアドレスを持たない生徒が、保護者のアドレスを入れた
 
 
 class EmailCode(BaseModel):
@@ -435,15 +442,18 @@ def set_email(body: EmailBody, user: User, con: DB):
     throttle(f"mail:{user['id']}", 5, 3600)
     throttle(f"mailto:{body.email.lower()}", 3, 3600)
     throttle("mail-all", 200, 86400)
+    parent = body.parent and user["role"] == "student"
     code = "".join(secrets.choice("0123456789") for _ in range(6))
     try:
         notify.send(body.email, "確認コード（ピアノート）",
-                    f"確認コード: {code}\n\nピアノートの画面に、30 分以内に入力してください。\n"
+                    ("お子さまが、ピアノの先生からのコメントのお知らせ先として、このアドレスを入力しました。\n"
+                     "お知らせを受け取ってよければ、次の確認コードをお子さまに伝えてください。\n\n" if parent else "")
+                    + f"確認コード: {code}\n\nピアノートの画面に、30 分以内に入力してください。\n"
                     "心当たりがないときは、このメールを捨ててください。入力しなければ、何も届きません。")
     except OSError:
         raise HTTPException(502, "確認のメールを送れませんでした。アドレスを確かめて、少し待ってからもう一度お試しください。") from None
-    con.execute("UPDATE users SET email_new=?,email_code=?,email_expires=? WHERE id=?",
-                (body.email, token_hash(f"{user['id']}:{code}"), time.time() + 1800, user["id"]))
+    con.execute("UPDATE users SET email_new=?,email_new_parent=?,email_code=?,email_expires=? WHERE id=?",
+                (body.email, parent, token_hash(f"{user['id']}:{code}"), time.time() + 1800, user["id"]))
     return {"ok": True}
 
 
@@ -453,13 +463,13 @@ def verify_email(body: EmailCode, user: User, con: DB):
     code = token_hash(f"{user['id']}:{''.join(c for c in body.code if c.isdigit())}")
     if not user["email_code"] or user["email_expires"] < time.time() or not hmac.compare_digest(code, user["email_code"]):
         raise HTTPException(400, "確認コードが違うか、期限が切れています。")
-    con.execute("UPDATE users SET email=email_new,email_new=NULL,email_code=NULL,email_expires=NULL WHERE id=?", (user["id"],))
+    con.execute("UPDATE users SET email=email_new,email_parent=email_new_parent,email_new=NULL,email_code=NULL,email_expires=NULL WHERE id=?", (user["id"],))
     return {"ok": True}
 
 
 @app.delete("/api/me/email")
 def drop_email(user: User, con: DB):
-    con.execute("UPDATE users SET email=NULL,email_new=NULL,email_code=NULL,email_expires=NULL WHERE id=?", (user["id"],))
+    con.execute("UPDATE users SET email=NULL,email_parent=0,email_new=NULL,email_code=NULL,email_expires=NULL WHERE id=?", (user["id"],))
     con.execute("DELETE FROM outbox WHERE user_id=?", (user["id"],))
     return {"ok": True}
 
@@ -474,11 +484,11 @@ NEWS = ("FROM comments c JOIN practices p ON p.id=c.practice_id WHERE c.user_id<
 def news(user: User, con: DB):
     items = []
     for r in con.execute("SELECT x.*,u.name,u.role,s.name student,pc.title,pc.meta FROM (SELECT c.id,c.practice_id,c.user_id,"
-                         f"c.measure,c.body,c.created,p.student_id,p.piece_id {NEWS} ORDER BY c.id DESC LIMIT 50) x "
+                         f"c.measure,c.last,c.t0,c.t1,c.stamp,c.body,c.created,p.student_id,p.piece_id {NEWS} ORDER BY c.id DESC LIMIT 50) x "
                          "JOIN users u ON u.id=x.user_id JOIN users s ON s.id=x.student_id "
                          "LEFT JOIN pieces pc ON pc.id=x.piece_id ORDER BY x.id DESC", {"me": user["id"]}):
-        items.append({**{k: r[k] for k in ("id", "practice_id", "name", "role", "student", "title", "created")}, "body": r["body"][:200],
-                      "measure": json.loads(r["meta"])["numbers"][r["measure"]] if r["measure"] is not None and r["meta"] else None})
+        items.append({**{k: r[k] for k in ("id", "practice_id", "name", "role", "student", "title", "created", "stamp")}, "body": r["body"][:200],
+                      "place": notify.place(r, r["meta"])})
     return {"count": con.execute(f"SELECT COUNT(*) n {NEWS}", {"me": user["id"]}).fetchone()["n"], "items": items}
 
 
@@ -1175,7 +1185,7 @@ def practice(practice_id: int, user: User, con: DB):
         comp = growth.compare(take, [t for t in takes_of(con, p["id"]) if t["id"] < practice_id])
         tips = growth.advice(take, comp, meta["numbers"], meta["staves"])
     comments = [dict(r) for r in con.execute(
-        "SELECT c.id,c.measure,c.body,c.created,c.user_id=:me mine,u.name,u.role FROM comments c "
+        "SELECT c.id,c.measure,c.last,c.t0,c.t1,c.stamp,c.body,c.created,c.user_id=:me mine,u.name,u.role FROM comments c "
         "JOIN users u ON u.id=c.user_id WHERE practice_id=:p ORDER BY c.id",
         {"me": user["id"], "p": practice_id})]
     if comments:
@@ -1198,6 +1208,19 @@ def practice_audio(practice_id: int, user: User, con: DB):
     return FileResponse(db.file_path(row["audio"]), media_type="audio/wav")
 
 
+@lru_cache(64)
+def peaks_of(name: str) -> list[int]:
+    return analysis.peaks(db.file_path(name).read_bytes())
+
+
+@app.get("/api/practices/{practice_id}/peaks")
+def practice_peaks(practice_id: int, user: User, con: DB):
+    row, _ = practice_of(con, user, practice_id)
+    if not row["audio"]:
+        raise HTTPException(404, "録音がありません。")
+    return {"peaks": peaks_of(row["audio"])}
+
+
 @app.delete("/api/practices/{practice_id}")
 def delete_practice(practice_id: int, user: User, con: DB):
     row, rel = practice_of(con, user, practice_id)
@@ -1209,19 +1232,32 @@ def delete_practice(practice_id: int, user: User, con: DB):
 
 
 class CommentBody(BaseModel):
-    body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
-    measure: int | None = None
+    body: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)] = ""
+    stamp: Literal[tuple(notify.STAMPS)] | None = None   # 先生だけ
+    measure: int | None = None   # どの小節から
+    last: int | None = None      # どの小節まで。なければ measure だけ
+    t0: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = None   # 録音の何秒から
+    t1: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = None
 
 
 @app.post("/api/practices/{practice_id}/comments")
 def comment(practice_id: int, body: CommentBody, request: Request, user: User, con: DB):
     row, _ = practice_of(con, user, practice_id)
+    if not body.body and not body.stamp:
+        raise HTTPException(422, "コメントを書いてください。")
+    need(not body.stamp or user["role"] == "teacher")
     if body.measure is not None:
         p = con.execute("SELECT meta FROM pieces WHERE id=?", (row["piece_id"],)).fetchone()
-        if not p or not 0 <= body.measure < json.loads(p["meta"])["measures"]:
+        last = body.measure if body.last is None else body.last
+        if not p or not 0 <= body.measure <= last < json.loads(p["meta"])["measures"]:
             raise HTTPException(422, "小節を確認してください。")
-    cid = con.execute("INSERT INTO comments(practice_id,user_id,measure,body,created) VALUES(?,?,?,?,?)",
-                      (practice_id, user["id"], body.measure, body.body, now_iso())).lastrowid
+    elif body.last is not None:
+        raise HTTPException(422, "小節を確認してください。")
+    if (body.t0 is None) != (body.t1 is None) or body.t0 is not None and not (
+            row["audio"] and body.t0 < body.t1 <= row["seconds"] + 1):
+        raise HTTPException(422, "録音の区間を確認してください。")
+    cid = con.execute("INSERT INTO comments(practice_id,user_id,measure,last,t0,t1,stamp,body,created) VALUES(?,?,?,?,?,?,?,?,?)",
+                      (practice_id, user["id"], body.measure, body.last, body.t0, body.t1, body.stamp, body.body, now_iso())).lastrowid
     # この見出しは Worker が必ず付け直す
     notify.queue(con, practice_id, user, cid, request.headers.get("x-app-origin") or str(request.base_url).rstrip("/"))
     return {"ok": True}

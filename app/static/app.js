@@ -1,6 +1,8 @@
 import { h, s, get, post, put, del, form, field, radios, toast, today, day, dur, clock, signed, legend, strip, hanamaru, circle, submit, input, HAND, SKILLS } from "./ui.js";
 import { lineChart, calendar } from "./charts.js";
 import { editPage, download, printScore, clearDrafts } from "./edit.js";
+import { waveView, player, span } from "./wave.js";
+import { stamp, stampName, stampPicker } from "./stamps.js";
 import { calendarPage, nextPlans } from "./plan.js";
 import { scoreView, pagesView } from "./score.js";
 import { record, fileToWav, MAX_SECONDS } from "./recorder.js";
@@ -43,7 +45,7 @@ async function checkNews() {
   document.title = (n.count ? `(${n.count}) ` : "") + pageTitle;
   const top = n.items[0];
   if (!top || location.hash === "#/news") strips.replaceChildren();
-  else if (top.id > told) strips.replaceChildren(h("div", { class: "in" }, h("p", {}, h("b", {}, `${who(top)}からコメントが届きました`), h("span", {}, top.body)),
+  else if (top.id > told) strips.replaceChildren(h("div", { class: "in" }, h("p", {}, h("b", {}, `${who(top)}からコメントが届きました`), h("span", {}, [top.stamp && `「${stampName(top.stamp)}」のスタンプ`, top.body].filter(Boolean).join("　"))),
     h("a", { class: "btn red", href: `#/t/${top.practice_id}` }, "見る"), h("button", { class: "link", type: "button", onclick: () => strips.replaceChildren() }, "閉じる")));
   told = Math.max(told, top?.id || 0);
 }
@@ -60,25 +62,27 @@ async function newsPage(live) {
     n.count > 0 && h("button", { class: "btn", type: "button", onclick: act(async () => { await post("/news/read"); await checkNews(); route(); }) }, "すべて読んだことにする")),
     h("div", { class: "stack" }, sheet(n.count ? `新しいコメント ${n.count} 件` : null, n.items.length ? h("ul", { class: "list" }, n.items.map((x) => h("li", {}, h("a", { class: "item", href: `#/t/${x.practice_id}` },
       h("div", { class: "top" }, h("b", {}, who(x)), h("span", { class: "small soft" }, new Date(x.created).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }))),
-      h("div", { class: "small soft" }, [me.role !== "student" && `${x.student}さん`, x.title || "練習の記録", x.measure != null && `${x.measure}小節`].filter(Boolean).join("　")),
-      h("div", { class: "said" }, x.body))))) : h("p", { class: "empty" }, "新しいコメントはありません。")),
+      h("div", { class: "small soft" }, [me.role !== "student" && `${x.student}さん`, x.title || "練習の記録", x.place].filter(Boolean).join("　")),
+      x.stamp && h("div", { class: "pressed" }, stamp(x.stamp, 40), stampName(x.stamp)), x.body && h("div", { class: "said" }, x.body))))) : h("p", { class: "empty" }, "新しいコメントはありません。")),
       mailSheet(() => route())));
 }
 
 // 通知先のメールアドレス。先生は対象外、子どものアカウントの分は保護者に届く
 function mailSheet(done) {
   if (!me.mail || me.role === "teacher") return "";
-  if (me.managed) return sheet("メールでの通知", h("p", {}, "先生のコメントは、保護者のメールアドレスに届きます。"));
+  if (me.managed) return sheet("メールでの通知", h("p", {}, me.parent_mail ? "先生のコメントは、保護者のメールアドレスに届きます。" : "先生のコメントは、保護者のメールアドレスに届きます。まだアドレスが登録されていないので、保護者の画面で登録してもらってください。"));
   const again = async () => { me = await get("/me"); done(); };
   const off = (label) => h("button", { class: "link", type: "button", onclick: act(async () => { await del("/me/email"); toast("通知先を外しました。"); await again(); }) }, label);
-  const ask = () => form({}, async (f) => { await post("/me/email", { email: f.get("email") }); toast("確認コードを送りました。"); await again(); },
+  const ask = () => form({}, async (f) => { await post("/me/email", { email: f.get("email"), parent: f.get("whose") === "parent" }); toast("確認コードを送りました。"); await again(); },
+    me.role === "student" && radios("だれのアドレス", "whose", [["me", "自分"], ["parent", "保護者"]], me.email_parent ? "parent" : "me"),
+    me.role === "student" && h("p", { class: "small soft" }, "自分のアドレスがないときは、保護者のアドレスでもかまいません。"),
     field("メールアドレス", input("email", { type: "email", required: true, maxlength: 254, autocomplete: "email" }), "確認コードを送ります。通知のほかには使いません"), submit("確認コードを送る"));
   if (me.email_new) return sheet("メールでの通知", form({}, async (f) => { await post("/me/email/verify", { code: f.get("code") }); toast("メールで通知します。"); await again(); },
-    h("p", {}, `${me.email_new} に送った 6 けたの確認コードを入力してください。届かないときは、迷惑メールも確かめてください。`),
+    h("p", {}, `${me.email_new} に送った 6 けたの確認コードを${me.email_new_parent ? "保護者に聞いて、" : ""}入力してください。届かないときは、迷惑メールも確かめてください。`),
     field("確認コード", input("code", { required: true, inputmode: "numeric", autocomplete: "one-time-code", maxlength: 7 })), submit("確認する")), h("p", {}, off("やめる")));
-  if (me.email) return sheet("メールでの通知", h("p", {}, `先生のコメントを ${me.email} に送ります。`), h("p", { class: "small soft" }, "書かれてから 2 分ほど待って、まとめて送ります。先にアプリで読んだものは送りません。"),
+  if (me.email) return sheet("メールでの通知", h("p", {}, `先生のコメントを ${me.email}${me.email_parent ? "（保護者）" : ""} に送ります。`), h("p", { class: "small soft" }, "書かれてから 2 分ほど待って、まとめて送ります。先にアプリで読んだものは送りません。"),
     h("details", {}, h("summary", {}, "アドレスを変える"), ask()), h("p", {}, off("メールでの通知を止める")));
-  return sheet("メールでの通知", h("p", {}, "先生のコメントが届いたら、メールでもお知らせします。"), ask());
+  return sheet("メールでの通知", h("p", {}, "先生のコメントが届いたら、メールでもお知らせします。"), me.parent_mail && h("p", {}, "保護者のアドレスには、もう届くようになっています。自分でも受け取りたいときだけ登録してください。"), ask());
 }
 
 // 再設定コードは一度しか見せられないので、控えたことを確かめてから進む
@@ -585,36 +589,105 @@ async function takePage(live, id) {
   const values = [];
   if (ok) r.measures.forEach((m) => (values[m.i] = m.score));
   const audio = t.audio && h("audio", { controls: true, preload: "metadata", src: `/api/practices/${id}/audio` });
-  const detail = h("div", { "aria-live": "polite" }, h("p", { class: "small soft" }, ok ? "小節を押すと、その小節の採点と音を確かめられます。" : "小節を押すと、その小節へのコメントを書けます。"));
-  const where = h("select", { name: "measure" }, h("option", { value: "" }, "演奏全体"), t.piece?.kind === "xml" && meta.numbers.map((n, i) => h("option", { value: String(i) }, `${n}小節`)));
+  const xml = t.piece?.kind === "xml", play = audio && player(audio);
+  // 小節と録音の時刻の対応（採点できた録音だけ）
+  const times = ok ? r.measures.filter((m) => m.time != null).sort((a, b) => a.time - b.time).map((m, k, all) => ({ i: m.i, a: m.time, b: all[k + 1]?.time ?? t.seconds })) : [];
+  const timeOf = (a, b) => { const x = times.filter((m) => m.i >= a && m.i <= b); return x.length ? [Math.max(0, Math.min(...x.map((m) => m.a)) - .1), Math.max(...x.map((m) => m.b))] : null; };
+  const barsOf = (a, b) => { const x = times.filter((m) => Math.min(b, m.b) - Math.max(a, m.a) > Math.min(.4, (m.b - m.a) / 2)).map((m) => m.i); return x.length ? [Math.min(...x), Math.max(...x)] : null; };
+  // 場所のあるコメントには番号を振り、波形・楽譜・一覧で同じ番号を使う
+  let no = 0;
+  const spots = t.comments.map((n) => {
+    const bars = n.measure != null && meta ? [n.measure, n.last ?? n.measure] : null, time = n.t0 != null ? [n.t0, n.t1] : bars && audio ? timeOf(...bars) : null;
+    return bars || time ? { no: ++no, bars, time } : null;
+  });
+  const pins = {};
+  spots.forEach((x) => x?.bars && (pins[x.bars[0]] ??= []).push(x.no));
+  const cards = [];
+  const show = (x, scroll) => {
+    cards.forEach((c, k) => c.classList.toggle("on", spots[k] === x));
+    wave?.active(x.no);
+    if (x.bars) view.select(x.bars[0], scroll, x.bars[1]);
+    if (x.time) play(...x.time);
+  };
+  const wave = audio && waveView(id, audio, t.seconds, spots.filter((x) => x?.time).map((x) => ({ no: x.no, start: x.time[0], end: x.time[1] })), {
+    onrange: (a, b) => setTime(a, b), onmark: (k) => { const x = spots.find((o) => o?.no === k); show(x); cards[spots.indexOf(x)].scrollIntoView({ block: "nearest" }); } });
+
+  const detail = h("div", { "aria-live": "polite" }, h("p", { class: "small soft" }, ok ? "小節を押すと、その小節の採点と音を確かめられます。" : "小節を押すと、その小節にコメントを書けます。"));
   const pick = (i, scroll) => {
+    if (part()) return setBars(i, i);
     view?.select(i, scroll);
-    where.value = String(i);
     const m = ok && r.measures.find((x) => x.i === i);
     detail.replaceChildren(h("h3", {}, `${num(i)}小節${m ? `　${m.score}点` : ""}`),
-      !m ? h("p", { class: "small soft" }, "この録音では弾いていない小節です。") : h("div", {},
+      !m ? ok && h("p", { class: "small soft" }, "この録音では弾いていない小節です。") : h("div", {},
         h("p", {}, `音 ${m.pitch}点${m.rhythm != null ? `、リズム ${m.rhythm}点` : ""}`),
         m.missed.length > 0 && h("p", {}, `聞こえなかった音: ${m.missed.join("、")}`),
-        m.extra.length > 0 && h("p", {}, `楽譜にない音: ${m.extra.join("、")}`),
-        m.time != null && audio && h("button", { class: "btn", type: "button", onclick: () => { audio.currentTime = Math.max(0, m.time - .3); audio.play(); } }, "ここから聞く")));
+        m.extra.length > 0 && h("p", {}, `楽譜にない音: ${m.extra.join("、")}`)),
+      h("div", { class: "row", style: { marginTop: ".5rem" } }, m?.time != null && audio && h("button", { class: "btn", type: "button", onclick: () => play(...timeOf(i, i)) }, "この小節を聞く"),
+        h("button", { class: "btn", type: "button", onclick: () => { setPart(true); setBars(i, i); write.scrollIntoView({ block: "center" }); } }, "この小節にコメントする")));
   };
-  const view = t.piece && scoreView(t.piece, { values, notes: t.comments.map((n) => n.measure).filter((m) => m != null), onpick: (i) => pick(i) });
-  if (audio && ok) {
-    const marks = r.measures.filter((m) => m.time != null).sort((a, b) => a.time - b.time);
-    audio.addEventListener("timeupdate", () => view.now(marks.findLast((m) => m.time <= audio.currentTime + .05)?.i));
+  const view = t.piece && scoreView(t.piece, { values, pins, notes: spots.flatMap((x) => x?.bars ? Array.from({ length: x.bars[1] - x.bars[0] + 1 }, (_, k) => x.bars[0] + k) : []), onpick: (i) => pick(i) });
+  if (audio && ok) audio.addEventListener("timeupdate", () => view.now(times.findLast((m) => m.a <= audio.currentTime + .05)?.i));
+
+  // ----- コメントする場所 -----
+  let time = null;
+  const barSelect = (label) => h("select", { "aria-label": label, onchange: () => { const a = first.value, b = last.value; if (a === "") { if (b !== "") last.value = ""; view.select(null); } else setBars(+a, Math.max(+a, b === "" ? +a : +b)); } },
+    h("option", { value: "" }, "ー"), meta?.numbers?.map((n, i) => h("option", { value: String(i) }, n)));
+  const first = xml && barSelect("始まりの小節"), last = xml && barSelect("終わりの小節");
+  const clockText = (x) => `${clock(x)}.${Math.floor(x * 10 + 1e-6) % 10}`;
+  const spot = h("b", { "aria-live": "polite" }), hear = h("button", { class: "btn", type: "button", onclick: () => play(...time) }, "この区間を聞く");
+  const paintTime = () => { write.querySelector(".error").hidden = true; spot.textContent = time ? `${clockText(time[0])}〜${clockText(time[1])}` : "まだ選んでいません"; hear.disabled = !time; ends.hidden = !time; if (time) wave.range(...time); };
+  function setTime(a, b, keep) {
+    const end = wave.total();
+    a = Math.min(Math.max(0, a), end - .3);
+    time = [a, Math.min(end, Math.max(b, a + .3))];
+    paintTime();
+    const x = !keep && barsOf(...time);
+    if (x) { first.value = String(x[0]); last.value = String(x[1]); view.select(x[0], false, x[1]); }
   }
+  function setBars(a, b) {
+    first.value = String(a);
+    last.value = String(b);
+    view.select(a, false, b);
+    const x = audio && timeOf(a, b);
+    if (x) setTime(...x, true);
+    else if (ok) { time = null; paintTime(); }
+  }
+  const nudge = (k, by) => h("button", { class: "tool", type: "button", "aria-label": `${k ? "終わり" : "始まり"}を 0.5 秒${by < 0 ? "前" : "後ろ"}へ`, onclick: () => setTime(time[0] + (k ? 0 : by), time[1] + (k ? by : 0)) }, by < 0 ? "−" : "＋");
+  const ends = h("div", { class: "row small", hidden: true }, h("span", { class: "nudge" }, "始まり", nudge(0, -.5), nudge(0, .5)), h("span", { class: "nudge" }, "終わり", nudge(1, -.5), nudge(1, .5)));
+  const where = h("div", { class: "where", hidden: true },
+    audio && h("div", {}, h("p", { class: "small" }, "上の波形をなぞるか、聞きながら下のボタンで区間を決めます。"),
+      h("div", { class: "row" }, h("button", { class: "btn", type: "button", onclick: () => setTime(audio.currentTime, time && time[1] > audio.currentTime ? time[1] : audio.currentTime + 3) }, "いまの位置から"),
+        h("button", { class: "btn", type: "button", onclick: () => setTime(time && time[0] < audio.currentTime ? time[0] : audio.currentTime - 3, audio.currentTime) }, "いまの位置まで")),
+      h("div", { class: "row" }, spot, hear), ends),
+    xml && h("div", { class: "row" }, h("span", { class: "small" }, audio ? "小節" : "どの小節"), first, "〜", last, h("span", { class: "small soft" }, "楽譜を押しても選べます")));
+  const kinds = (audio || xml) && radios("どこについて", "where", [["all", "演奏全体"], ["part", "特定の箇所"]], "all");
+  const part = () => !!kinds && kinds.querySelector("[value=part]").checked;
+  const setPart = (on) => { kinds.querySelector(on ? "[value=part]" : "[value=all]").checked = true; kinds.onchange(); };
+  // 画面が狭いと波形が遠いので、選んでいる間はコメント欄に移す
+  const listen = audio && h("div", { class: "listen" }, wave.el, audio), spotHome = h("span", { hidden: true });
+  if (kinds) kinds.onchange = () => { where.hidden = !part(); if (audio && matchMedia("(max-width: 899px)").matches && part()) where.prepend(listen); else if (audio) spotHome.after(listen); wave?.picking(part()); if (part()) { if (audio) paintTime(); } else { time = null; if (xml) { first.value = last.value = ""; view.select(null); } } };
+  const stamps = me.role === "teacher" ? stampPicker() : null;
+  const write = form({ style: { marginTop: "1rem" } }, async (f) => {
+    const body = { body: f.get("body"), stamp: stamps?.value ?? null };
+    if (!body.body.trim() && !body.stamp) throw new Error(stamps ? "スタンプを選ぶか、コメントを書いてください。" : "コメントを書いてください。");
+    if (part()) {
+      if (xml && first.value !== "") Object.assign(body, { measure: +first.value, last: +last.value });
+      if (time) Object.assign(body, { t0: +time[0].toFixed(2), t1: +time[1].toFixed(2) });
+      if (body.measure == null && !time) throw new Error("コメントする箇所を選んでください。演奏全体についてなら「演奏全体」を選びます。");
+    }
+    await post(`/practices/${id}/comments`, body);
+    toast("コメントを送りました。"); route();
+  }, kinds, where, stamps && h("div", { class: "stack-s" }, h("b", { class: "small" }, "スタンプ"), stamps.el), field(stamps ? "コメント（スタンプだけでも送れます）" : "コメント", h("textarea", { name: "body", maxlength: 2000 })), submit("送る", "red"));
+
+  const spotText = (x) => [x.time && span(...x.time), x.bars && `${num(x.bars[0])}${x.bars[1] > x.bars[0] ? `〜${num(x.bars[1])}` : ""}小節`].filter(Boolean).join("　");
+  cards.push(...t.comments.map((n, k) => { const x = spots[k]; return h("div", { class: `note ${n.role !== "student" ? "staff" : ""}` },
+    h("div", { class: "row small" }, h("b", {}, `${n.name}${{ teacher: "先生", parent: "（保護者）", student: "" }[n.role]}`), h("span", { class: "soft" }, new Date(n.created).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }))),
+    x ? h("button", { class: "jump", type: "button", "aria-label": `${spotText(x)}${x.time ? "を聞く" : "を見る"}`, onclick: () => show(x, true) }, h("i", { class: "pin" }, x.no), x.time && "▶ ", spotText(x)) : h("span", { class: "whole" }, "演奏全体"),
+    n.stamp && h("div", { class: "pressed" }, stamp(n.stamp, 72), stampName(n.stamp)), n.body && h("p", {}, n.body),
+    !!n.mine && h("button", { class: "link", type: "button", onclick: act(async () => { if (confirm("このコメントを削除しますか？")) { await del(`/comments/${n.id}`); route(); } }) }, "削除")); }));
+  if (audio) audio.addEventListener("timeupdate", () => { if (!audio.paused) cards.forEach((c, k) => { const x = spots[k]?.time; c.classList.toggle("on", !!x && audio.currentTime >= x[0] && audio.currentTime < x[1]); }); });
   const c = t.compare, sc = r?.scores, a = t.advice;
-  const notes = h("section", { class: "sheet notes" }, h("h2", {}, "先生・家族とのやりとり"),
-    t.comments.length ? t.comments.map((n) => h("div", { class: `note ${n.role !== "student" ? "staff" : ""}` },
-      h("div", { class: "row small" }, h("b", {}, `${n.name}${{ teacher: "先生", parent: "（保護者）", student: "" }[n.role]}`), h("span", { class: "soft" }, new Date(n.created).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })),
-        n.measure != null && meta && h("button", { class: "jump", type: "button", onclick: () => pick(n.measure, true) }, `${num(n.measure)}小節`)),
-      h("p", {}, n.body),
-      !!n.mine && h("button", { class: "link", type: "button", onclick: act(async () => { if (confirm("このコメントを削除しますか？")) { await del(`/comments/${n.id}`); route(); } }) }, "削除"))) :
-      h("p", { class: "empty" }, "まだコメントはありません。"),
-    form({ style: { marginTop: "1rem" } }, async (f) => {
-      await post(`/practices/${id}/comments`, { body: f.get("body"), measure: f.get("measure") ? +f.get("measure") : null });
-      toast("コメントを送りました。"); route();
-    }, t.piece?.kind === "xml" && field("どこについて", where), field("コメント", h("textarea", { name: "body", required: true, maxlength: 2000 })), submit("送る", "red")));
+  const notes = h("section", { class: "sheet notes" }, h("h2", {}, "先生・家族とのやりとり"), cards.length ? cards : h("p", { class: "empty" }, "まだコメントはありません。"), write);
   main.replaceChildren(
     h("div", { class: "head" }, h("div", {}, h("a", { class: "back", href: t.piece ? `#/p/${t.piece.id}` : home(t.student_id) }, t.piece ? "曲に戻る" : "練習に戻る"),
       h("h1", {}, t.piece?.title || "練習の記録"), h("p", { class: "soft" }, `${day(t.day)}　${dur(t.seconds)}${t.audio && t.piece.kind === "xml" ? `　${HAND[t.hand]}${rangeText(t, meta)}` : ""}`), t.memo && h("p", {}, t.memo)),
@@ -628,7 +701,7 @@ async function takePage(live, id) {
             sc[k] == null ? h("span", { class: "small soft", style: { gridColumn: "span 3" } }, "この範囲では採点しません") :
               [h("span", { class: "track" }, h("i", { style: { width: sc[k] + "%" } })), h("span", { class: "v num" }, sc[k]), h("span", { class: "small soft num" }, c?.scores[k] != null ? signed(c.scores[k]) : "")])),
             h("p", { class: "small soft" }, `速さは ♩=${r.bpm ?? "ー"}（楽譜は ♩=${r.target_bpm}）。${c ? `右端は ${day(c.day)}の録音との差です。` : ""}`)))),
-        audio && h("div", {}, audio), view?.el, ok && legend(t.comments.some((n) => n.measure != null))),
+        spotHome, listen, view?.el, ok && legend(t.comments.some((n) => n.measure != null))),
       h("div", { class: "stack" },
         t.piece?.kind === "xml" && sheet("小節ごとの出来", detail),
         ok && sheet("今回の振り返り", h("div", { class: "tips" },

@@ -15,6 +15,9 @@ import time
 from . import db, remote
 
 WAIT, TRIES = 120, 5
+# 先生が押せるスタンプ。絵は static/stamps.js
+STAMPS = {"hanamaru": "はなまる", "great": "よくできました", "sound": "いい音", "rhythm": "リズムばっちり",
+          "tried": "がんばったね", "grow": "上手になったね", "slow": "ゆっくりね", "again": "もう一回"}
 
 
 def on() -> bool:
@@ -23,6 +26,21 @@ def on() -> bool:
 
 def one_line(text: str) -> str:
     return " ".join(text.split())
+
+
+def place(c, meta: str | None) -> str:
+    """コメントがどこについてのものか。例: 3〜4小節（0:12〜0:18）"""
+    def clock(t):
+        return f"{int(t) // 60}:{int(t) % 60:02}"
+
+    bars = ""
+    if c["measure"] is not None and meta:
+        n = json.loads(meta)["numbers"]
+        last = c["measure"] if c["last"] is None else c["last"]
+        if last < len(n):
+            bars = f"{n[c['measure']]}小節" if last == c["measure"] else f"{n[c['measure']]}〜{n[last]}小節"
+    time_ = f"{clock(c['t0'])}〜{clock(c['t1'])}" if c["t0"] is not None else ""
+    return f"{bars}（{time_}）" if bars and time_ else bars or time_ or "演奏全体"
 
 
 def send(to: str, subject: str, text: str) -> None:
@@ -40,7 +58,9 @@ def queue(con, practice_id: int, author, comment_id: int, origin: str) -> None:
         "INSERT INTO outbox(user_id,practice_id,since,due,origin) "
         "SELECT u.id,p.id,:c,:due,:origin FROM practices p JOIN users u ON u.email IS NOT NULL AND "
         "(u.id=p.student_id OR u.id IN (SELECT viewer_id FROM links WHERE student_id=p.student_id AND kind='parent')) "
-        "WHERE p.id=:p ON CONFLICT DO UPDATE SET due=excluded.due,tries=0",
+        "WHERE p.id=:p AND NOT (u.id=p.student_id AND EXISTS(SELECT 1 FROM links l JOIN users g ON g.id=l.viewer_id "
+        "WHERE l.student_id=u.id AND l.kind='parent' AND lower(g.email)=lower(u.email))) "  # 同じアドレスには 1 通だけ
+        "ON CONFLICT DO UPDATE SET due=excluded.due,tries=0",
         {"p": practice_id, "c": comment_id, "due": time.time() + WAIT, "origin": origin})
 
 
@@ -53,19 +73,19 @@ def compose(con, job) -> tuple[str, str, str] | None:
             "SELECT 1 FROM viewers WHERE student_id=? AND viewer_id=?", (p["student_id"], u["id"])).fetchone():
         return None
     rows = con.execute(
-        "SELECT c.measure,c.body,a.name FROM comments c JOIN users a ON a.id=c.user_id WHERE c.practice_id=:p AND c.id>=:since "
+        "SELECT c.measure,c.last,c.t0,c.t1,c.stamp,c.body,a.name FROM comments c JOIN users a ON a.id=c.user_id WHERE c.practice_id=:p AND c.id>=:since "
         "AND a.role='teacher' AND c.id>COALESCE((SELECT comment_id FROM seen WHERE user_id=:u AND practice_id=:p),0) ORDER BY c.id",
         {"p": job["practice_id"], "since": job["since"], "u": u["id"]}).fetchall()
     if not rows:
         return None
-    numbers = json.loads(p["meta"])["numbers"] if p["meta"] and any(r["measure"] is not None for r in rows) else []
     names = "、".join(dict.fromkeys(f"{one_line(r['name'])}先生" for r in rows))
-    lines = [f"{u['name']}さん", "", f"{names}から、{p['student']}さんの「{p['title'] or '練習の記録'}」（{int(p['day'][5:7])}月{int(p['day'][8:])}日の練習）にコメントが届きました。", ""]
+    lines = [f"{u['name']}さんの保護者さま" if u["email_parent"] else f"{u['name']}さん", "", f"{names}から、{p['student']}さんの「{p['title'] or '練習の記録'}」（{int(p['day'][5:7])}月{int(p['day'][8:])}日の練習）にコメントが届きました。", ""]
     for r in rows:
-        lines += [f"{numbers[r['measure']]}小節" if r["measure"] is not None else "演奏全体", r["body"], ""]
+        lines += [place(r, p["meta"]), *([f"［スタンプ］{STAMPS[r['stamp']]}"] if r["stamp"] else []), *([r["body"]] if r["body"] else []), ""]
     lines += ["楽譜と録音はこちらで見られます。", f"{job['origin']}/#/t/{job['practice_id']}", "",
               "―", "このメールは、ピアノートに通知先として登録されたアドレスにお送りしています。",
-              f"通知を止めるには、次の画面でアドレスを外してください。 {job['origin']}/#/me"]
+              ("通知を止めるには、お子さまのアカウントで次の画面を開き、アドレスを外してください。" if u["email_parent"]
+               else "通知を止めるには、次の画面でアドレスを外してください。") + f" {job['origin']}/#/me"]
     return u["email"], f"{names}からコメントが届きました（ピアノート）", "\n".join(lines)
 
 

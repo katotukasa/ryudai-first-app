@@ -55,6 +55,14 @@ def load_wav(data: bytes) -> np.ndarray:
     return x
 
 
+def peaks(data: bytes, n: int = 240) -> list[int]:
+    """波形を描くための、区間ごとの音の大きさ（いちばん大きい所が 100）。"""
+    with wave.open(io.BytesIO(data)) as w:
+        x = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2")[::w.getnchannels()].astype(np.float32)
+    top = np.array([np.abs(p).max() if len(p) else 0 for p in np.array_split(x, n)])
+    return [round(float(v)) for v in top / max(top.max(), 1) * 100]
+
+
 # ---------- 1. 鍵ごとの鳴り方 ----------
 
 def _stft(x: np.ndarray, win: int, hop: int) -> np.ndarray:

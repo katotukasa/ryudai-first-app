@@ -4,7 +4,7 @@ import time
 import pytest
 
 from app import db, notify
-from tests.test_api import add_piece, record, share, wav  # noqa: F401
+from tests.test_api import TODAY, add_piece, record, share, wav  # noqa: F401
 
 
 @pytest.fixture
@@ -113,8 +113,7 @@ def test_news(lesson):
     say(sensei, take, "ゆっくり", 2)
     for c in (mama, child):
         n = ok(c.get("/api/news"))
-        assert n["count"] == 1 and (n["items"][0]["name"], n["items"][0]["measure"], n["items"][0]["body"]) == ("sensei", n["items"][0]["measure"], "ゆっくり")
-        assert str(n["items"][0]["measure"]) == "3"
+        assert n["count"] == 1 and [n["items"][0][k] for k in ("name", "place", "body")] == ["sensei", "3小節", "ゆっくり"]
     assert ok(sensei.get("/api/news"))["count"] == 0
     ok(child.get(f"/api/practices/{take}"))
     assert ok(child.get("/api/news"))["count"] == 0 and ok(mama.get("/api/news"))["count"] == 1
@@ -126,3 +125,78 @@ def test_mail_is_off_by_default(make):
     c = make("solo")
     assert ok(c.get("/api/me"))["mail"] is False
     ok(c.post("/api/me/email", json={"email": "a@example.com"}), 400)
+
+
+def test_comment_on_part_of_the_recording(lesson, box):
+    mama, sensei, child, take, kid = lesson
+    url = f"/api/practices/{take}/comments"
+    ok(sensei.post(url, json={"body": "ここ", "measure": 2, "last": 3, "t0": 5.7, "t1": 11.1}))
+    ok(sensei.post(url, json={"body": "この音", "t0": 5, "t1": 7}))
+    ok(sensei.post(url, json={"body": "全体"}))
+    c = ok(child.get(f"/api/practices/{take}"))["comments"]
+    assert [(x["measure"], x["last"], x["t0"], x["t1"]) for x in c] == [(2, 3, 5.7, 11.1), (None, None, 5, 7), (None,) * 4]
+    assert [x["place"] for x in ok(mama.get("/api/news"))["items"]] == ["演奏全体", "0:05〜0:07", "3〜4小節（0:05〜0:11）"]
+    later()
+    assert "3〜4小節（0:05〜0:11）\nここ" in box[0][2] and "演奏全体\n全体" in box[0][2]
+    for bad in ({"t0": 1}, {"t1": 1}, {"t0": 3, "t1": 3}, {"t0": 5, "t1": 9999}, {"t0": -1, "t1": 2}, {"last": 2}, {"measure": 3, "last": 2}, {"measure": 0, "last": 99}):
+        ok(sensei.post(url, json={"body": "x", **bad}), 422)
+    log = ok(mama.post(f"/api/students/{kid}/log", json={"day": TODAY, "minutes": 5}))
+    assert log["ok"]
+    p = ok(child.get(f"/api/practices/{take}/peaks"))["peaks"]
+    assert len(p) == 240 and max(p) == 100 and min(p) >= 0
+    pid = db.connect().execute("SELECT id FROM practices WHERE audio IS NULL").fetchone()[0]
+    ok(sensei.get(f"/api/practices/{pid}/peaks"), 404)
+    ok(sensei.post(f"/api/practices/{pid}/comments", json={"body": "x", "t0": 1, "t1": 2}), 422)
+
+
+def test_student_can_use_a_parents_address(lesson, make, box, wav):  # noqa: F811
+    mama, sensei, *_ = lesson
+    teen = make("aoi", "student")
+    sid = ok(teen.get("/api/me"))["id"]
+    assert share(teen, sid, sensei, "teacher").status_code == 200
+    ok(teen.post("/api/me/email", json={"email": "Mama@example.com", "parent": True}))
+    assert "お子さまが" in box[-1][2]
+    ok(teen.post("/api/me/email/verify", json={"code": re.search(r"\d{6}", box.pop()[2])[0]}))
+    assert ok(teen.get("/api/me"))["email_parent"]
+    take = ok(record(teen, add_piece(teen, sid), wav))["id"]
+    say(sensei, take, "a")
+    later()
+    assert [m[0] for m in box] == ["Mama@example.com"] and box[0][2].startswith("aoiさんの保護者さま")
+    # 保護者のアカウントに同じアドレスがあれば、1 通だけ
+    assert share(teen, sid, mama, "parent").status_code == 200
+    assert ok(teen.get("/api/me"))["parent_mail"]
+    say(sensei, take, "b")
+    later()
+    assert len(box) == 2 and box[1][2].startswith("mamaさん")
+    # 自分のアドレスに変えたら、保護者あての書き方をやめて、それぞれに届く
+    register_own(teen, box)
+    box.clear()
+    say(sensei, take, "c")
+    later()
+    assert sorted(m[0] for m in box) == ["aoi@example.com", "mama@example.com"]
+    assert not any("の保護者さま" in m[2] for m in box)
+
+
+def register_own(c, box):
+    ok(c.post("/api/me/email", json={"email": "aoi@example.com"}))
+    ok(c.post("/api/me/email/verify", json={"code": re.search(r"\d{6}", box[-1][2])[0]}))
+    me = ok(c.get("/api/me"))
+    assert me["email"] == "aoi@example.com" and not me["email_parent"]
+
+
+def test_stamps(lesson, box):
+    mama, sensei, child, take, _ = lesson
+    url = f"/api/practices/{take}/comments"
+    ok(sensei.post(url, json={"stamp": "hanamaru", "measure": 2}))
+    ok(sensei.post(url, json={"stamp": "slow", "body": "左手"}))
+    c = ok(child.get(f"/api/practices/{take}"))["comments"]
+    assert [(x["stamp"], x["body"], x["measure"]) for x in c] == [("hanamaru", "", 2), ("slow", "左手", None)]
+    assert ok(mama.get("/api/news"))["items"][1]["stamp"] == "hanamaru"
+    later()
+    assert "3小節\n［スタンプ］はなまる\n\n演奏全体\n［スタンプ］ゆっくりね\n左手" in box[0][2]
+    ok(mama.post(url, json={"stamp": "great"}), 403)
+    ok(sensei.post(url, json={"stamp": "x"}), 422)
+    ok(sensei.post(url, json={"body": "  "}), 422)
+    from pathlib import Path
+    js = Path("app/static/stamps.js").read_text()
+    assert all(f'  {k}: ["{v}"' in js for k, v in notify.STAMPS.items())
