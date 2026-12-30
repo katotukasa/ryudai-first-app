@@ -110,3 +110,47 @@ def test_codes_owner_and_removal(room):
     assert ok(r.aide.get(f"/api/schools/{r.school}"))["classes"][0]["teachers"] == []
     ok(r.aide.delete(f"/api/schools/{r.school}"))
     assert ok(r.aide.get("/api/me"))["schools"] == []
+
+
+def test_teacher_adds_a_student_by_id(room, monkeypatch):
+    r = room
+    ask, own = f"/api/classes/{r.cls}/requests", lambda c: ok(c.get("/api/me"))["requests"]  # noqa: E731
+    ok(r.boss.post(ask, json={"login": "nobody"}), 404)
+    ok(r.boss.post(ask, json={"login": "mama"}), 404)
+    for c, code in ((r.aide, 403), (r.out, 404), (r.teen, 404)):
+        ok(c.post(ask, json={"login": "teen"}), code)
+    ok(r.boss.post(ask, json={"login": "TEEN"}))
+    ok(r.boss.post(ask, json={"login": "kid1"}))
+    # 承認までは、何も見えず、名前も出ない
+    assert not sees(r.boss, r.teen.uid) and not sees(r.boss, r.kid)
+    page = ok(r.boss.get(f"/api/classes/{r.cls}"))
+    assert page["students"] == [] and {x["login"] for x in page["requests"]} == {"teen", "kid1"} and all(set(x) == {"id", "login"} for x in page["requests"])
+    # 答えるのは本人か、アカウントを作った保護者だけ
+    assert [x["student"] for x in own(r.mama)] == ["こども"] and own(r.kidc) == [] and own(r.teen)[0]["teachers"] == ["boss"]
+    n = ok(r.teen.get("/api/news"))
+    assert n["count"] == 1 and n["items"][0]["kind"] == "request" and n["items"][0]["school"] == "ひだまり"
+    for c in (r.kidc, r.boss, r.teen):
+        ok(c.post(f"/api/requests/{r.cls}/{r.kid}", json={"accept": True}), 403)
+    ok(r.mama.post(f"/api/requests/{r.cls}/{r.kid}", json={"accept": True}))
+    ok(r.teen.post(f"/api/requests/{r.cls}/{r.teen.uid}", json={"accept": False}))
+    assert sees(r.boss, r.kid) and not sees(r.boss, r.teen.uid)
+    ok(r.teen.post(f"/api/requests/{r.cls}/{r.teen.uid}", json={"accept": True}), 404)
+    ok(r.boss.post(ask, json={"login": "kid1"}), 400)
+    # 取り消し
+    ok(r.boss.post(ask, json={"login": "teen"}))
+    ok(r.boss.delete(f"{ask}/{r.teen.uid}"))
+    assert own(r.teen) == [] and ok(r.teen.get("/api/news"))["count"] == 0
+    # クラスコードで先に入ったら、申し込みは片付く
+    ok(r.boss.post(ask, json={"login": "teen"}))
+    ok(r.teen.post("/api/redeem", json={"code": r.code, "students": [r.teen.uid]}))
+    assert own(r.teen) == [] and ok(r.boss.get(f"/api/classes/{r.cls}"))["requests"] == []
+
+
+def test_accepting_starts_a_student_without_a_code(room, make, monkeypatch):
+    monkeypatch.setenv("SIGNUP_CODE", "x-1")
+    s = make("newbie")
+    assert ok(s.get("/api/me"))["pending"]
+    ok(room.boss.post(f"/api/classes/{room.cls}/requests", json={"login": "newbie"}))
+    assert ok(s.get("/api/me"))["pending"]
+    ok(s.post(f"/api/requests/{room.cls}/{s.uid}", json={"accept": True}))
+    assert not ok(s.get("/api/me"))["pending"] and add_piece(s, s.uid)

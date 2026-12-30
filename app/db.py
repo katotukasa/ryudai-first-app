@@ -75,6 +75,11 @@ CREATE TABLE IF NOT EXISTS class_teachers(
 CREATE TABLE IF NOT EXISTS class_students(
   class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
   student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, PRIMARY KEY(class_id, student_id));
+CREATE TABLE IF NOT EXISTS class_requests(   -- 先生が ID で申し込み、生徒か保護者の承認を待っているもの
+  class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+  student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created TEXT NOT NULL, PRIMARY KEY(class_id, student_id));
+CREATE INDEX IF NOT EXISTS class_requests_by_student ON class_requests(student_id);
 CREATE TABLE IF NOT EXISTS plans(            -- 先生が決めた練習日。生徒 1 人・1 日で 1 行
   id INTEGER PRIMARY KEY, student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   author_id INTEGER REFERENCES users(id) ON DELETE SET NULL,

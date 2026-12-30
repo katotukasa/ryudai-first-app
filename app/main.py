@@ -437,7 +437,7 @@ def me(user: User, con: DB):
             "parent_mail": user["role"] == "student" and con.execute(
                 "SELECT 1 FROM links l JOIN users u ON u.id=l.viewer_id WHERE l.student_id=? AND l.kind='parent' AND u.email IS NOT NULL",
                 (user["id"],)).fetchone() is not None,
-            "students": students, "schools": schools}
+            "students": students, "schools": schools, "requests": asked(con, user)}
 
 
 class EmailBody(BaseModel):
@@ -520,8 +520,9 @@ def news(user: User, con: DB):
                          "JOIN users s ON s.id=x.student_id LEFT JOIN pieces pc ON pc.id=x.piece_id", {"me": user["id"]}):
         items.append({**{k: r[k] for k in ("practice_id", "student", "title", "created", "seconds", "total")},
                       "memo": r["memo"][:200], "kind": "take"})
+    items += [{**{k: r[k] for k in ("student", "school", "name", "created")}, "kind": "request"} for r in asked(con, user)]
     items.sort(key=lambda x: x["created"], reverse=True)
-    return {"count": sum(con.execute(f"SELECT COUNT(*) n {q}", {"me": user["id"]}).fetchone()["n"] for q in (NEWS, ARRIVED)),
+    return {"count": sum(con.execute(f"SELECT COUNT(*) n {q}", {"me": user["id"]}).fetchone()["n"] for q in (NEWS, ARRIVED, ASKED)),
             "items": items[:50]}
 
 
@@ -611,6 +612,7 @@ def join_class(con, user, c, students: list[int] | None):
     if not students or not set(students) <= {s["id"] for s in mine}:
         raise HTTPException(422, "クラスに入る人を選んでください。")
     con.executemany("INSERT OR IGNORE INTO class_students VALUES(?,?)", [(c["id"], s) for s in set(students)])
+    con.executemany("DELETE FROM class_requests WHERE class_id=? AND student_id=?", [(c["id"], s) for s in set(students)])
     approve(con, students)
     return {"joined": len(set(students))}
 
@@ -758,7 +760,10 @@ def class_page(class_id: int, user: User, con: DB):
         "FROM staff t JOIN users u ON u.id=t.user_id WHERE t.school_id=? ORDER BY u.name", (class_id, s["id"]))]
     return {"id": c["id"], "name": c["name"], "note": c["note"], "code": c["code"], "mine": mine,
             "owner": s["owner_id"] == user["id"], "school": {"id": s["id"], "name": s["name"]},
-            "students": students, "staff": staff}
+            "students": students, "staff": staff,
+            # 承認されるまでは、先生が入力した ID だけを見せる（名前は出さない）
+            "requests": [dict(r) for r in con.execute(
+                "SELECT u.id,u.login FROM class_requests q JOIN users u ON u.id=q.student_id WHERE q.class_id=? ORDER BY q.created", (class_id,))]}
 
 
 @app.put("/api/classes/{class_id}")
@@ -787,6 +792,57 @@ def renew_class_code(class_id: int, user: User, con: DB):
 def stop_class_code(class_id: int, user: User, con: DB):
     class_of(con, user, class_id)
     con.execute("UPDATE classes SET code=NULL WHERE id=?", (class_id,))
+    return {"ok": True}
+
+
+class LoginBody(BaseModel):
+    login: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+
+
+@app.post("/api/classes/{class_id}/requests")
+def ask_student(class_id: int, body: LoginBody, user: User, con: DB):
+    """ID を指定してクラスに誘う。生徒か保護者が承認するまで、何も共有しない。"""
+    class_of(con, user, class_id)
+    throttle(f"ask:{user['id']}", 60)
+    s = con.execute("SELECT id FROM users WHERE login=? AND role='student'", (body.login,)).fetchone()
+    if not s:
+        raise HTTPException(404, "この ID の生徒が見つかりません。ログイン ID を確かめてください。")
+    if con.execute("SELECT 1 FROM class_students WHERE class_id=? AND student_id=?", (class_id, s["id"])).fetchone():
+        raise HTTPException(400, "この生徒は、もうクラスに入っています。")
+    throttle(f"ask:{class_id}:{s['id']}", 3, 86400)
+    con.execute("INSERT OR IGNORE INTO class_requests VALUES(?,?,?)", (class_id, s["id"], now_iso()))
+    return {"ok": True}
+
+
+@app.delete("/api/classes/{class_id}/requests/{student_id}")
+def cancel_request(class_id: int, student_id: int, user: User, con: DB):
+    class_of(con, user, class_id)
+    con.execute("DELETE FROM class_requests WHERE class_id=? AND student_id=?", (class_id, student_id))
+    return {"ok": True}
+
+
+# 自分が答えられる申し込み。保護者が作った子どものアカウントの分は、保護者が答える
+ASKED = "FROM class_requests q JOIN users u ON u.id=q.student_id WHERE COALESCE(u.managed_by,u.id)=:me"
+
+
+def asked(con, user) -> list[dict]:
+    return [{**dict(r), "teachers": teachers_of(con, r["class_id"])} for r in con.execute(
+        "SELECT x.*,c.name,c.note,s.name school FROM (SELECT q.class_id,q.student_id,q.created,u.name student "
+        f"{ASKED}) x JOIN classes c ON c.id=x.class_id JOIN schools s ON s.id=c.school_id ORDER BY x.created", {"me": user["id"]})]
+
+
+class AnswerBody(BaseModel):
+    accept: bool
+
+
+@app.post("/api/requests/{class_id}/{student_id}")
+def answer_request(class_id: int, student_id: int, body: AnswerBody, user: User, con: DB):
+    need(is_manager(con, user, student_id))
+    if not con.execute("DELETE FROM class_requests WHERE class_id=? AND student_id=?", (class_id, student_id)).rowcount:
+        raise HTTPException(404, "この申し込みは、取り消されたか、もう終わっています。")
+    if body.accept:
+        con.execute("INSERT OR IGNORE INTO class_students VALUES(?,?)", (class_id, student_id))
+        approve(con, [student_id])
     return {"ok": True}
 
 

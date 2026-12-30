@@ -45,9 +45,9 @@ async function checkNews() {
   document.title = (n.count ? `(${n.count}) ` : "") + pageTitle;
   const top = n.items[0];
   if (!top || location.hash === "#/news") strips.replaceChildren();
-  else if (top.created > told) strips.replaceChildren(h("div", { class: "in" }, h("p", {}, h("b", {}, top.kind === "take" ? `${top.student}さんの新しい録音が届きました` : `${who(top)}からコメントが届きました`),
-    h("span", {}, top.kind === "take" ? top.title || "練習の記録" : [top.stamp && `「${stampName(top.stamp)}」のスタンプ`, top.body].filter(Boolean).join("　"))),
-    h("a", { class: "btn red", href: `#/t/${top.practice_id}` }, "見る"), h("button", { class: "link", type: "button", onclick: () => strips.replaceChildren() }, "閉じる")));
+  else if (top.created > told) strips.replaceChildren(h("div", { class: "in" }, h("p", {}, h("b", {}, top.kind === "request" ? "クラスへの誘いが届きました" : top.kind === "take" ? `${top.student}さんの新しい録音が届きました` : `${who(top)}からコメントが届きました`),
+    h("span", {}, top.kind === "request" ? `${top.school}　${top.name}` : top.kind === "take" ? top.title || "練習の記録" : [top.stamp && `「${stampName(top.stamp)}」のスタンプ`, top.body].filter(Boolean).join("　"))),
+    h("a", { class: "btn red", href: top.kind === "request" ? "#/" : `#/t/${top.practice_id}` }, "見る"), h("button", { class: "link", type: "button", onclick: () => strips.replaceChildren() }, "閉じる")));
   if (top?.created > told) told = top.created;
 }
 // 画面を見ている間だけ、1 分ごとに確かめる。10 分さわっていなければ休む
@@ -60,10 +60,10 @@ async function newsPage(live) {
   const n = await get("/news");
   if (!live()) return;
   main.replaceChildren(h("div", { class: "head" }, h("div", {}, h("a", { class: "back", href: "#/" }, "最初の画面に戻る"), h("h1", {}, "お知らせ")),
-    n.count > 0 && h("button", { class: "btn", type: "button", onclick: act(async () => { await post("/news/read"); await checkNews(); route(); }) }, "すべて読んだことにする")),
-    h("div", { class: "stack" }, sheet(n.count ? `新しいお知らせ ${n.count} 件` : null, n.items.length ? h("ul", { class: "list" }, n.items.map((x) => h("li", {}, h("a", { class: "item", href: `#/t/${x.practice_id}` },
-      h("div", { class: "top" }, h("b", {}, x.kind === "take" ? `${x.student}さんの録音` : who(x)), h("span", { class: "small soft" }, new Date(x.created).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }))),
-      h("div", { class: "small soft" }, (x.kind === "take" ? [x.title || "練習の記録", dur(x.seconds), x.total != null && `${x.total}点`] : [me.role !== "student" && `${x.student}さん`, x.title || "練習の記録", x.place]).filter(Boolean).join("　")),
+    n.items.some((x) => x.kind !== "request") && h("button", { class: "btn", type: "button", onclick: act(async () => { await post("/news/read"); await checkNews(); route(); }) }, "すべて読んだことにする")),
+    h("div", { class: "stack" }, sheet(n.count ? `新しいお知らせ ${n.count} 件` : null, n.items.length ? h("ul", { class: "list" }, n.items.map((x) => h("li", {}, h("a", { class: "item", href: x.kind === "request" ? "#/" : `#/t/${x.practice_id}` },
+      h("div", { class: "top" }, h("b", {}, x.kind === "request" ? "クラスへの誘い" : x.kind === "take" ? `${x.student}さんの録音` : who(x)), h("span", { class: "small soft" }, new Date(x.created).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }))),
+      h("div", { class: "small soft" }, (x.kind === "request" ? [x.school, x.name, me.role === "parent" && `${x.student}さん`] : x.kind === "take" ? [x.title || "練習の記録", dur(x.seconds), x.total != null && `${x.total}点`] : [me.role !== "student" && `${x.student}さん`, x.title || "練習の記録", x.place]).filter(Boolean).join("　")),
       x.stamp && h("div", { class: "pressed" }, stamp(x.stamp, 40), stampName(x.stamp)), x.body && h("div", { class: "said" }, x.body), x.memo && h("div", { class: "small" }, x.memo))))) : h("p", { class: "empty" }, "新しいお知らせはありません。")),
       mailSheet(() => route())));
 }
@@ -173,13 +173,23 @@ function codeSheet(hint, only, title = "招待コードを使う") {
       h("p", {}, `担当: ${c.teachers.map((t) => `${t}先生`).join("、") || "まだ決まっていません"}`),
       free.length > 1 && h("fieldset", { class: "pick" }, h("legend", {}, "クラスに入る人"), free.map((s) => h("label", {}, h("input", { type: "checkbox", name: "who", value: String(s.id) }), s.name))),
       free.length === 1 && me.role === "parent" && h("p", {}, `${free[0].name}さんがクラスに入ります。`),
-      free.length > 0 && h("p", { class: "small soft" }, "クラスに入ると、担当の先生が、楽譜、録音、採点、練習の記録を見てコメントできます。先生には保護者の名前も表示されます。担当の先生は、教室の代表が変えることがあります。ほかの生徒には何も見えません。いつでもやめられます。"),
+      free.length > 0 && h("p", { class: "small soft" }, SHARED),
       free.length ? h("div", { class: "row" }, submit("クラスに入る"), back) :
         h("div", { class: "stack" }, h("p", {}, list.length ? "もうこのクラスに入っています。" : "先に、お子さまのアカウントを作ってください。お子さま本人が自分で登録している場合は、本人の「共有と設定」でこのコードを入力します。"), h("div", {}, back))));
   };
   ask();
   return sheet(title, box);
 }
+
+const SHARED = "クラスに入ると、担当の先生が、楽譜、録音、採点、練習の記録を見てコメントできます。先生には保護者の名前も表示されます。担当の先生は、教室の代表が変えることがあります。ほかの生徒には何も見えません。いつでもやめられます。";
+// 先生から ID で届いた、クラスへの誘い
+const askedSheet = () => me.requests.map((r) => {
+  const answer = (accept) => act(async () => { await post(`/requests/${r.class_id}/${r.student_id}`, { accept }); toast(accept ? "クラスに入りました。" : "断りました。"); me = await get("/me"); checkNews(); route(); });
+  return sheet("クラスへの誘いが届いています", h("p", {}, h("b", { class: "big-name" }, r.school), h("br"), r.name, r.note && h("span", { class: "soft" }, `（${r.note}）`)),
+    h("p", {}, `担当: ${r.teachers.map((t) => `${t}先生`).join("、") || "まだ決まっていません"}`), me.role === "parent" && h("p", {}, `${r.student}さんがクラスに入ります。`),
+    h("p", { class: "small soft" }, SHARED, "知らない先生からの誘いは、断ってください。"),
+    h("div", { class: "row", style: { marginTop: ".75rem" } }, h("button", { class: "btn main", type: "button", onclick: answer(true) }, "クラスに入る"), h("button", { class: "link", type: "button", onclick: answer(false) }, "断る")));
+});
 
 // ---------- 先生・保護者の入口 ----------
 async function studentsPage(live) {
@@ -202,7 +212,7 @@ async function studentsPage(live) {
   const grouped = [...groups.values()].sort((a, b) => !a.c - !b.c || (a.c && (a.c.school + a.c.name).localeCompare(b.c.school + b.c.name, "ja")));
   main.replaceChildren(h("div", { class: "head" }, greet(parent ? "お子さまの練習" : "生徒の練習", parent ? "小さな「できた」を、いっしょに見つけましょう。" : "コメントは、赤えんぴつの文字で生徒に届きます。")),
     h("div", { class: "cols" },
-      h("div", { class: "stack" }, !me.students.length ? sheet(null, h("p", { class: "empty" }, parent ? "お子さまのアカウントを作るか、招待コードを入力すると、ここに表示されます。" : "教室とクラスを作って、クラスコードを生徒か保護者に渡してください。クラスに入った生徒が、ここに表示されます。")) :
+      h("div", { class: "stack" }, parent && askedSheet(), !me.students.length ? sheet(null, h("p", { class: "empty" }, parent ? "お子さまのアカウントを作るか、招待コードを入力すると、ここに表示されます。" : "教室とクラスを作って、クラスコードを生徒か保護者に渡してください。クラスに入った生徒が、ここに表示されます。")) :
         parent ? sheet(null, h("ul", { class: "list" }, me.students.map(row))) :
           grouped.map(({ c, list }) => sheet(c ? h("a", { href: `#/class/${c.id}` }, `${c.school}　${c.name}`) : groups.size > 1 ? "クラスに入っていない生徒" : null, h("ul", { class: "list" }, list.map(row))))),
       h("div", { class: "stack" },
@@ -265,8 +275,12 @@ async function classPage(live, id) {
           h("div", { class: "row small soft" }, h("span", {}, s.parents.length ? `保護者 ${s.parents.join("、")}` : "保護者はつながっていません"),
             c.mine && s.waiting > 0 && h("span", { class: "tag" }, `コメント待ち ${s.waiting} 件`))),
           danger("外す", `${s.name}さんをクラスから外しますか？ 担当の先生は、記録を見られなくなります。`, async () => { await del(`/classes/${id}/students/${s.id}`); toast("クラスから外しました。"); route(); })))) :
-          h("p", { class: "empty" }, "クラスコードを生徒か保護者に渡してください。")),
+          h("p", { class: "empty" }, "クラスコードを生徒か保護者に渡すか、生徒の ID で登録してください。")),
       h("div", { class: "stack" },
+        sheet("生徒を ID で登録", form({}, async (f) => { await post(`/classes/${id}/requests`, { login: f.get("login") }); toast("申し込みを送りました。"); route(); },
+          field("生徒のログイン ID", input("login", { required: true, autocomplete: "off", autocapitalize: "none", maxlength: 30 }), "メールアドレスではなく、生徒がログインに使う ID です。生徒か、お子さまのアカウントを作った保護者が承認すると、クラスに入ります"), submit("申し込む")),
+          c.requests.length > 0 && [h("h3", { style: { marginTop: "1rem" } }, "承認待ち"), h("ul", { class: "list" }, c.requests.map((r) => h("li", { class: "row", style: { justifyContent: "space-between" } }, h("span", {}, r.login),
+            h("button", { class: "link", type: "button", onclick: act(async () => { await del(`/classes/${id}/requests/${r.id}`); route(); }) }, "取り消す"))))]),
         sheet("クラスコード", c.code ? [h("p", { class: "code" }, pretty(c.code)),
           h("p", { class: "small" }, "何人でも使えます。生徒か保護者に渡してください。"),
           h("ul", { class: "tips small" }, h("li", {}, "小さなお子さま: 保護者が登録し、お子さまのアカウントを作ってから、最初の画面で入力します。"), h("li", {}, "自分で登録する生徒: 「共有と設定」で入力します。保護者も同じ画面から招待できます。")),
@@ -294,7 +308,7 @@ async function studentPage(live, id) {
   if (!live()) return;
   if (me.pending) return main.replaceChildren(
     greet("ようこそ", "コードを入力すると、楽譜の追加や録音を始められます。"),
-    h("div", { class: "cols even" }, codeSheet("先生がいる方は、先生から受け取ったクラスコード（8 文字）。先生がいない方は、登録コード", id, "コードを入力する"),
+    ...askedSheet().map((x) => h("div", { style: { marginBottom: "1.5rem" } }, x)), h("div", { class: "cols even" }, codeSheet("先生がいる方は、先生から受け取ったクラスコード（8 文字）。先生がいない方は、登録コード", id, "コードを入力する"),
       sheet("コードをまだ持っていないとき", h("ul", { class: "tips" }, h("li", {}, "先生がいない方は、運営者から登録コードを受け取って入力してください。ひとりでも、楽譜の追加、録音、採点、練習の記録を使えます。"),
         h("li", {}, "先生がアプリでクラスを作ると、クラスコードが出ます。受け取ったら、この画面で入力してください。"),
         h("li", {}, "自分の招待コードを先生に渡す方法もあります。先生が入力すると、この画面も使えるようになります。")),
@@ -306,7 +320,7 @@ async function studentPage(live, id) {
       greet("わたしの練習", s.recent.some((r) => r.day === today()) ? "きょうも弾けましたね。おつかれさまでした。" : "きょうは、どの曲を弾きますか？") : h("h1", {}, `${s.name}さんの練習`)),
       h("a", { class: "btn", href: `#/s/${id}/share` }, s.manager ? "共有と設定" : "共有"), h("a", { class: "btn main", href: `#/s/${id}/add` }, "曲を追加")),
     h("div", { class: "cols" },
-      h("div", { class: "stack" },
+      h("div", { class: "stack" }, mine && askedSheet(),
         sheet("練習中の曲", s.pieces.length ? [h("ul", { class: "list" }, s.pieces.map((p) => h("li", {}, h("a", { class: "item", href: `#/p/${p.id}` },
           h("div", { class: "top" }, h("b", {}, p.title), STATUS[p.status] ? h("span", { class: "tag" }, STATUS[p.status]) : p.progress && h("span", { class: "pt" }, p.progress.percent, h("small", {}, "% 仕上がり"))),
           p.status === "ready" && p.progress && strip(p.progress),
