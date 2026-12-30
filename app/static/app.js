@@ -73,28 +73,138 @@ async function gate(live) {
     h("section", { class: "sheet" }, h("div", { class: "tabs", role: "tablist" }, heads), body)));
 }
 
+// ---------- 招待コード ----------
+const pretty = (code) => `${code.slice(0, 4)}-${code.slice(4)}`;
+// 先生・保護者・教室・クラスのどのコードもここで受ける。クラスは、内容を確かめてもらってから入る。
+function codeSheet(hint, only) {
+  const box = h("div");
+  const ask = () => box.replaceChildren(form({}, async (f) => {
+    const code = f.get("code"), r = await post("/redeem", { code });
+    if (r.class) return confirmClass(code, r);
+    toast("つながりました。");
+    go(r.school_id ? `#/school/${r.school_id}` : `#/s/${r.student_id}`);
+  }, field("招待コード", input("code", { required: true, autocomplete: "off", autocapitalize: "characters" }), hint), submit("次へ")));
+  const confirmClass = (code, r) => {
+    const c = r.class, list = only ? r.students.filter((s) => s.id === only) : r.students, free = list.filter((s) => !s.joined);
+    const back = h("button", { class: "link", type: "button", onclick: ask }, "入らない");
+    box.replaceChildren(form({}, async (f) => {
+      const students = free.length === 1 ? [free[0].id] : f.getAll("who").map(Number);
+      if (!students.length) throw new Error("クラスに入る人を選んでください。");
+      await post("/redeem", { code, students });
+      me = await get("/me");
+      toast("クラスに入りました。");
+      go(students.length === 1 && me.role !== "student" ? `#/s/${students[0]}` : "#/");
+    }, h("p", {}, h("b", { class: "big-name" }, c.school), h("br"), c.name, c.note && h("span", { class: "soft" }, `（${c.note}）`)),
+      h("p", {}, `担当: ${c.teachers.map((t) => `${t}先生`).join("、") || "まだ決まっていません"}`),
+      free.length > 1 && h("fieldset", { class: "pick" }, h("legend", {}, "クラスに入る人"), free.map((s) => h("label", {}, h("input", { type: "checkbox", name: "who", value: String(s.id) }), s.name))),
+      free.length === 1 && me.role === "parent" && h("p", {}, `${free[0].name}さんがクラスに入ります。`),
+      free.length > 0 && h("p", { class: "small soft" }, "クラスに入ると、担当の先生が、楽譜、録音、採点、練習の記録を見てコメントできます。先生には保護者の名前も表示されます。担当の先生は、教室の代表が変えることがあります。ほかの生徒には何も見えません。いつでもやめられます。"),
+      free.length ? h("div", { class: "row" }, submit("クラスに入る"), back) :
+        h("div", { class: "stack" }, h("p", {}, list.length ? "もうこのクラスに入っています。" : "先に、お子さまのアカウントを作ってください。お子さま本人が自分で登録している場合は、本人の「共有と設定」でこのコードを入力します。"), h("div", {}, back))));
+  };
+  ask();
+  return sheet("招待コードを使う", box);
+}
+
 // ---------- 先生・保護者の入口 ----------
 async function studentsPage(live) {
   me = await get("/me");
   if (!live()) return;
   const parent = me.role === "parent";
+  const row = (s) => h("li", {}, h("a", { class: "item", href: `#/s/${s.id}` },
+    h("div", { class: "top" }, h("b", {}, s.name), h("span", { class: "small soft" }, `この 7 日間 ${s.week_count} 回`)),
+    h("div", { class: "row small" }, h("span", { class: "soft" }, s.last_day ? `最後の練習 ${day(s.last_day)}` : "まだ練習がありません"),
+      s.unread > 0 && h("span", { class: "tag" }, "新しいコメント"),
+      !parent && s.waiting > 0 && h("span", { class: "tag" }, `コメント待ち ${s.waiting} 件`)),
+    parent && s.classes.map((c) => h("div", { class: "small soft" }, `${c.school}　${c.name}`))));
+  // 先生の一覧は、クラスごとにまとめる
+  const groups = new Map();
+  if (!parent) for (const s of me.students) for (const c of s.classes.length ? s.classes : [null]) {
+    const k = c ? c.id : 0;
+    if (!groups.has(k)) groups.set(k, { c, list: [] });
+    groups.get(k).list.push(s);
+  }
+  const grouped = [...groups.values()].sort((a, b) => !a.c - !b.c || (a.c && (a.c.school + a.c.name).localeCompare(b.c.school + b.c.name, "ja")));
   main.replaceChildren(h("div", { class: "head" }, greet(parent ? "お子さまの練習" : "生徒の練習", parent ? "小さな「できた」を、いっしょに見つけましょう。" : "コメントは、赤えんぴつの文字で生徒に届きます。")),
     h("div", { class: "cols" },
-      sheet(null, me.students.length ? h("ul", { class: "list" }, me.students.map((s) => h("li", {}, h("a", { class: "item", href: `#/s/${s.id}` },
-        h("div", { class: "top" }, h("b", {}, s.name), h("span", { class: "small soft" }, `この 7 日間 ${s.week_count} 回`)),
-        h("div", { class: "row small" }, h("span", { class: "soft" }, s.last_day ? `最後の練習 ${day(s.last_day)}` : "まだ練習がありません"),
-          s.unread > 0 && h("span", { class: "tag" }, "新しいコメント"),
-          !parent && s.waiting > 0 && h("span", { class: "tag" }, `コメント待ち ${s.waiting} 件`)))))) :
-        h("p", { class: "empty" }, parent ? "お子さまのアカウントを作るか、招待コードを入力すると、ここに表示されます。" : "生徒から受け取った招待コードを入力すると、ここに生徒が表示されます。")),
+      h("div", { class: "stack" }, !me.students.length ? sheet(null, h("p", { class: "empty" }, parent ? "お子さまのアカウントを作るか、招待コードを入力すると、ここに表示されます。" : "教室とクラスを作って、クラスコードを生徒か保護者に渡してください。クラスに入った生徒が、ここに表示されます。")) :
+        parent ? sheet(null, h("ul", { class: "list" }, me.students.map(row))) :
+          grouped.map(({ c, list }) => sheet(c ? h("a", { href: `#/class/${c.id}` }, `${c.school}　${c.name}`) : groups.size > 1 ? "クラスに入っていない生徒" : null, h("ul", { class: "list" }, list.map(row))))),
       h("div", { class: "stack" },
-        sheet("招待コードを使う", form({}, async (f) => { const r = await post("/redeem", { code: f.get("code") }); toast("つながりました。"); go(`#/s/${r.student_id}`); },
-          field("招待コード", input("code", { required: true, autocomplete: "off", autocapitalize: "characters" }), "生徒側の「共有」画面で作れる 8 文字のコードです"), submit("つながる"))),
+        !parent && sheet("教室", me.schools.length > 0 && h("ul", { class: "list" }, me.schools.map((s) => h("li", {}, h("a", { class: "item", href: `#/school/${s.id}` },
+          h("div", { class: "top" }, h("b", {}, s.name), h("span", { class: "small soft" }, `${s.classes} クラス`)))))),
+          h(me.schools.length ? "details" : "div", {}, me.schools.length > 0 && h("summary", {}, "教室をもう 1 つ作る"),
+            form({}, async (f) => { const r = await post("/schools", { name: f.get("name") }); toast("教室を作りました。"); go(`#/school/${r.id}`); },
+              field("教室の名前", input("name", { required: true, maxlength: 40, autocomplete: "organization" }), "個人の先生は、ご自分の名前でもかまいません"), submit("教室を作る")))),
+        codeSheet(parent ? "先生から受け取ったクラスコードか、お子さまから受け取った招待コード（8 文字）" : "生徒か、教室の代表の先生から受け取った 8 文字のコード"),
         parent && sheet("お子さまのアカウントを作る", form({}, async (f) => {
           const r = await post("/children", Object.fromEntries(f)); toast("アカウントを作りました。"); go(`#/s/${r.id}`);
         }, field("お子さまの名前", input("name", { required: true, maxlength: 40, autocomplete: "off" })),
           field("ログイン ID", input("login", { required: true, autocomplete: "off", autocapitalize: "none", pattern: "[A-Za-z0-9_.\\-]{3,30}" }), "半角の英数字 3〜30 文字"),
           field("パスワード", input("password", { type: "password", required: true, minlength: 8, autocomplete: "new-password" }), "8 文字以上"),
           h("p", { class: "small soft" }, "だれと共有するかは、保護者だけが決められます。"), submit("作る"))))));
+}
+
+// ---------- 教室・クラス ----------
+const danger = (label, message, fn) => h("button", { class: "link", type: "button", onclick: act(async () => { if (confirm(message)) await fn(); }) }, label);
+
+async function schoolPage(live, id) {
+  const s = await get(`/schools/${id}`);
+  if (!live()) return;
+  const out = h("div", { "aria-live": "polite" });
+  main.replaceChildren(h("div", { class: "head" }, h("div", {}, h("a", { class: "back", href: "#/" }, "最初の画面に戻る"), h("h1", {}, s.name))),
+    h("div", { class: "cols" },
+      h("div", { class: "stack" },
+        sheet("クラス", s.classes.length ? h("ul", { class: "list" }, s.classes.map((c) => h("li", {}, h(c.open ? "a" : "div", { class: "item", href: c.open ? `#/class/${c.id}` : null },
+          h("div", { class: "top" }, h("b", {}, c.name), h("span", { class: "small soft" }, `生徒 ${c.students} 人`)),
+          h("div", { class: "small soft" }, [c.note, c.teachers.length ? `担当 ${c.teachers.map((t) => `${t}先生`).join("、")}` : "担当が決まっていません"].filter(Boolean).join("　")))))) :
+          h("p", { class: "empty" }, "まだクラスがありません。1 対 1 のレッスンだけなら、「個人レッスン」のようなクラスを 1 つ作れば十分です。")),
+        sheet("クラスを作る", form({}, async (f) => { const r = await post(`/schools/${id}/classes`, Object.fromEntries(f)); toast("クラスを作りました。"); go(`#/class/${r.id}`); },
+          field("クラスの名前", input("name", { required: true, maxlength: 40 })), field("曜日や時間など", input("note", { maxlength: 100 }), "空欄でもかまいません"), submit("クラスを作る")))),
+      h("div", { class: "stack" },
+        sheet("先生", h("ul", { class: "list" }, s.staff.map((t) => h("li", { class: "row" }, h("span", { style: { flex: 1, padding: ".6rem 0" } }, t.name, t.owner && h("span", { class: "small soft" }, "（代表）")),
+          s.owner && !t.owner && [danger("代表を交代", `${t.name}先生を代表にします。教室の設定は、${t.name}先生だけが変えられるようになります。`, async () => { await post(`/schools/${id}/owner`, { user_id: t.id }); toast("代表を交代しました。"); route(); }),
+            danger("外す", `${t.name}先生を教室から外しますか？ 担当していたクラスの生徒の記録は見られなくなります。`, async () => { await del(`/schools/${id}/staff/${t.id}`); toast("教室から外しました。"); route(); })],
+          !s.owner && t.id === me.id && danger("教室をやめる", "この教室をやめますか？ 担当していたクラスの生徒の記録は見られなくなります。", async () => { await del(`/schools/${id}/staff/${t.id}`); toast("教室をやめました。"); go("#/"); })))),
+          s.owner && h("div", { style: { marginTop: "1rem" } }, h("button", { class: "btn", type: "button", onclick: act(async () => {
+            const r = await post(`/schools/${id}/invites`);
+            out.replaceChildren(h("p", { class: "code" }, pretty(r.code)), h("p", { class: "small soft" }, `「ピアノの先生」として登録し、最初の画面の「招待コードを使う」に入力してもらってください。${r.days} 日間、1 回だけ使えます。`));
+          }) }, "ほかの先生を招待"), out)),
+        s.owner && sheet("教室の設定", form({}, async (f) => { await put(`/schools/${id}`, { name: f.get("name") }); toast("名前を変えました。"); route(); },
+          field("教室の名前", input("name", { required: true, maxlength: 40, value: s.name })), submit("名前を変える", "")),
+          h("p", { style: { marginTop: "1rem" } }, danger("この教室を削除する", `「${s.name}」と、すべてのクラスを削除します。先生と生徒のつながりがなくなります。生徒の録音や楽譜は、生徒の手元に残ります。`, async () => { await del(`/schools/${id}`); toast("教室を削除しました。"); go("#/"); }))))));
+}
+
+async function classPage(live, id) {
+  const c = await get(`/classes/${id}`);
+  if (!live()) return;
+  const renew = (label, cls) => h("button", { class: cls, type: "button", onclick: act(async () => {
+    if (c.code && !confirm("新しいコードにすると、前のコードでは入れなくなります。いまの生徒はそのままです。")) return;
+    await post(`/classes/${id}/code`); route();
+  }) }, label);
+  main.replaceChildren(h("div", { class: "head" }, h("div", {}, h("a", { class: "back", href: `#/school/${c.school.id}` }, `${c.school.name}に戻る`), h("h1", {}, c.name), c.note && h("p", { class: "soft" }, c.note))),
+    h("div", { class: "cols" },
+      sheet(`生徒 ${c.students.length} 人`, !c.mine && c.students.length > 0 && h("p", { class: "small soft" }, "担当の先生だけが、練習の記録を見られます。"),
+        c.students.length ? h("ul", { class: "list" }, c.students.map((s) => h("li", { class: "row" }, h(c.mine ? "a" : "div", { class: "item", style: { flex: "1 1 14rem" }, href: c.mine ? `#/s/${s.id}` : null },
+          h("div", { class: "top" }, h("b", {}, s.name), c.mine && h("span", { class: "small soft" }, `この 7 日間 ${s.week_count} 回`)),
+          h("div", { class: "row small soft" }, h("span", {}, s.parents.length ? `保護者 ${s.parents.join("、")}` : "保護者はつながっていません"),
+            c.mine && s.waiting > 0 && h("span", { class: "tag" }, `コメント待ち ${s.waiting} 件`))),
+          danger("外す", `${s.name}さんをクラスから外しますか？ 担当の先生は、記録を見られなくなります。`, async () => { await del(`/classes/${id}/students/${s.id}`); toast("クラスから外しました。"); route(); })))) :
+          h("p", { class: "empty" }, "クラスコードを生徒か保護者に渡してください。")),
+      h("div", { class: "stack" },
+        sheet("クラスコード", c.code ? [h("p", { class: "code" }, pretty(c.code)),
+          h("p", { class: "small" }, "何人でも使えます。生徒か保護者に渡してください。"),
+          h("ul", { class: "tips small" }, h("li", {}, "小さなお子さま: 保護者が登録し、お子さまのアカウントを作ってから、最初の画面で入力します。"), h("li", {}, "自分で登録する生徒: 「共有と設定」で入力します。保護者も同じ画面から招待できます。")),
+          h("div", { class: "row", style: { marginTop: ".75rem" } }, renew("コードを作り直す", "link"), danger("受付を止める", "このコードでは入れなくなります。いまの生徒はそのままです。", async () => { await del(`/classes/${id}/code`); route(); }))] :
+          [h("p", { style: { marginBottom: ".75rem" } }, "新しい生徒の受付を止めています。"), renew("受付を始める", "btn main")]),
+        sheet("担当の先生", c.owner ? form({}, async (f) => {
+          const users = f.getAll("t").map(Number);
+          await put(`/classes/${id}/teachers`, { users }); toast("担当を決めました。"); route();
+        }, h("fieldset", { class: "pick" }, h("legend", { class: "small soft" }, "生徒の記録を見て、コメントできる先生"), c.staff.map((t) => h("label", {}, h("input", { type: "checkbox", name: "t", value: String(t.id), checked: t.on }), t.name))), submit("担当を決める", "")) :
+          h("p", {}, c.staff.filter((t) => t.on).map((t) => t.name).join("、"))),
+        sheet("クラスの設定", form({}, async (f) => { await put(`/classes/${id}`, Object.fromEntries(f)); toast("保存しました。"); route(); },
+          field("クラスの名前", input("name", { required: true, maxlength: 40, value: c.name })), field("曜日や時間など", input("note", { maxlength: 100, value: c.note })), submit("保存する", "")),
+          h("p", { style: { marginTop: "1rem" } }, danger("このクラスを削除する", `「${c.name}」を削除します。担当の先生は、生徒の記録を見られなくなります。生徒の録音や楽譜は、生徒の手元に残ります。`, async () => { await del(`/classes/${id}`); toast("クラスを削除しました。"); go(`#/school/${c.school.id}`); }))))));
 }
 
 // ---------- 生徒のページ ----------
@@ -130,7 +240,8 @@ async function studentPage(live, id) {
             field("時間（分）", input("minutes", { type: "number", min: 1, max: 600, value: "20", required: true, inputmode: "numeric" }))),
             field("曲", h("select", { name: "piece" }, h("option", { value: "" }, "指定しない"), s.pieces.map((p) => h("option", { value: String(p.id) }, p.title)))),
             field("メモ", input("memo", { maxlength: 1000 })), submit("記録する")))),
-      )));
+        s.classes.length > 0 && sheet("教室", h("ul", { class: "list" }, s.classes.map((c) => h("li", { style: { padding: ".5rem 0" } }, h("b", {}, c.school), h("div", {}, c.name, c.note && h("span", { class: "soft" }, `（${c.note}）`)),
+          h("div", { class: "small soft" }, c.teachers.length ? `担当 ${c.teachers.map((t) => `${t}先生`).join("、")}` : "担当が決まっていません"))))))));
 }
 
 async function sharePage(live, id) {
@@ -149,7 +260,11 @@ async function sharePage(live, id) {
           s.manager && !l.fixed && h("button", { class: "link", type: "button", onclick: act(async () => {
             if (!confirm(`${l.name}さんとの共有をやめますか？ 録音や記録は見られなくなります。`)) return;
             await del(`/links/${l.id}`); toast("共有をやめました。"); route();
-          }) }, "共有をやめる")))) : h("p", { class: "empty" }, "まだだれとも共有していません。")),
+          }) }, "共有をやめる")))) : h("p", { class: "empty" }, s.classes.length ? "クラスの先生のほかには、共有していません。" : "まだだれとも共有していません。")),
+      s.classes.length > 0 && sheet("入っているクラス", h("p", { class: "small soft" }, "担当の先生も、記録を見てコメントできます。"),
+        h("ul", { class: "list" }, s.classes.map((c) => h("li", { class: "row" }, h("div", { style: { flex: 1, padding: ".6rem 0" } }, `${c.school}　${c.name}`, h("div", { class: "small soft" }, c.teachers.length ? `担当 ${c.teachers.map((t) => `${t}先生`).join("、")}` : "担当が決まっていません")),
+          s.manager && danger("やめる", `「${c.name}」をやめますか？ 担当の先生は、録音や記録を見られなくなります。`, async () => { await del(`/classes/${c.id}/students/${id}`); toast("クラスをやめました。"); route(); }))))),
+      s.manager && codeSheet("先生から受け取ったクラスコード（8 文字）", id),
       sheet("招待する", s.manager ? h("div", { class: "stack" }, h("div", { class: "row" },
         h("button", { class: "btn main", type: "button", onclick: make("teacher", "先生") }, "先生を招待"),
         h("button", { class: "btn", type: "button", onclick: make("parent", "保護者") }, "保護者を招待")), out) :
@@ -304,7 +419,7 @@ async function accountPage(live) {
 function aboutPage() {
   const link = (t, u) => h("a", { href: u, rel: "noopener" }, t);
   main.replaceChildren(h("div", { class: "head" }, h("h1", {}, "このアプリについて")), h("div", { class: "stack" },
-    sheet("録音と楽譜の扱い", h("ul", { class: "tips" }, ["録音、楽譜、記録を見られるのは、本人と、共有した先生・保護者だけです。サーバーの管理者は、保守のために技術的には見ることができます。",
+    sheet("録音と楽譜の扱い", h("ul", { class: "tips" }, ["録音、楽譜、記録を見られるのは、本人と、共有した先生・保護者、入っているクラスの担当の先生だけです。同じクラスの生徒どうしは見えません。サーバーの管理者は、保守のために技術的には見ることができます。",
       "楽譜の写真に含まれる撮影場所などの情報は、保存する前に取り除きます。", "曲や練習を削除すると、録音と楽譜のファイルも消えます。アカウントを削除すると、その人の記録がすべて消えます。障害に備えたバックアップがある場合は、7 日以内にそこからも消えます。",
       "ログインを保つための Cookie だけを使います。広告や行動の追跡はありません。"].map((t) => h("li", {}, t)))),
     sheet("使っているソフトウェア", h("ul", { class: "tips" },
@@ -465,6 +580,7 @@ async function takePage(live, id) {
 // ---------- 画面の切り替え ----------
 const routes = [
   [/^#\/s\/(\d+)$/, studentPage], [/^#\/s\/(\d+)\/share$/, sharePage], [/^#\/s\/(\d+)\/add$/, addPage],
+  [/^#\/school\/(\d+)$/, schoolPage], [/^#\/class\/(\d+)$/, classPage],
   [/^#\/p\/(\d+)$/, piecePage], [/^#\/p\/(\d+)\/check$/, checkPage], [/^#\/p\/(\d+)\/edit$/, editPiece], [/^#\/me$/, accountPage], [/^#\/p\/(\d+)\/rec$/, recordPage], [/^#\/t\/(\d+)$/, takePage],
 ];
 let last = "";

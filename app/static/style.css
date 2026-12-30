@@ -162,8 +162,10 @@ footer { max-width: 1080px; margin: auto; padding: 0 1rem 2rem; font-size: .875r
 .busy i { display: block; width: 35%; height: 100%; background: var(--blue); border-radius: 3px; animation: slide 1.6s ease-in-out infinite alternate }
 @keyframes slide { to { transform: translateX(186%) } }
 @media (prefers-reduced-motion: reduce) { .busy i { animation: none; width: 100% } }
-#toast { position: fixed; left: 50%; bottom: 1.5rem; transform: translateX(-50%); background: var(--ink); color: #fff; padding: .7rem 1.3rem; border-radius: 999px; max-width: 90vw; z-index: 9 }
+#toast { position: fixed; width: max-content; left: 50%; bottom: 1.5rem; transform: translateX(-50%); background: var(--ink); color: #fff; padding: .7rem 1.3rem; border-radius: 999px; max-width: 90vw; z-index: 9 }
 #toast:empty { display: none }
+
+.big-name { font: 700 1.15rem var(--round) }
 
 /* 楽譜の編集 */
 main:has(.deck) { padding-bottom: 21rem }

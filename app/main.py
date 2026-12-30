@@ -278,6 +278,9 @@ def delete_me(body: PasswordBody, user: User, response: Response, con: DB):
         raise HTTPException(403, "このアカウントは、作った保護者だけが削除できます。")
     if con.execute("SELECT 1 FROM users WHERE managed_by=?", (user["id"],)).fetchone():
         raise HTTPException(400, "先に、お子さまのアカウントを削除してください。")
+    if con.execute("SELECT 1 FROM schools s JOIN staff t ON t.school_id=s.id WHERE s.owner_id=? AND t.user_id<>?",
+                   (user["id"], user["id"])).fetchone():
+        raise HTTPException(400, "ほかの先生がいる教室の代表です。先に、代表を交代するか、教室を削除してください。")
     erase_user(con, user["id"])
     response.delete_cookie(COOKIE)
     return {"ok": True}
@@ -309,7 +312,7 @@ def access(con, user, student_id: int) -> str:
     """student_id の記録に対する立場。見る権利がなければ 404。"""
     if user["id"] == student_id and user["role"] == "student":
         return "self"
-    row = con.execute("SELECT kind FROM links WHERE student_id=? AND viewer_id=?",
+    row = con.execute("SELECT kind FROM viewers WHERE student_id=? AND viewer_id=?",
                       (student_id, user["id"])).fetchone()
     if not row:
         raise HTTPException(404, "見つかりません。")
@@ -370,22 +373,44 @@ def unread_sql() -> str:
 
 # ---------- 自分・共有 ----------
 
+def activity(con, user, student_id: int) -> dict:
+    """一覧に出す、最近の練習のようす。"""
+    q = con.execute(
+        f"SELECT MAX(day) last, SUM(day>=:w) n, SUM({unread_sql()}) unread, "
+        "SUM(p.audio IS NOT NULL AND NOT EXISTS(SELECT 1 FROM comments c WHERE c.practice_id=p.id"
+        " AND c.user_id=:me)) waiting FROM practices p WHERE student_id=:s",
+        {"me": user["id"], "s": student_id,
+         "w": (datetime.now(timezone.utc).date() - timedelta(days=6)).isoformat()}).fetchone()
+    return {"last_day": q["last"], "week_count": q["n"] or 0, "unread": q["unread"] or 0, "waiting": q["waiting"] or 0}
+
+
+def classes_of(con, student_id: int) -> list[dict]:
+    """生徒が入っているクラスと、担当の先生の名前。"""
+    return [{**dict(r), "teachers": teachers_of(con, r["id"])} for r in con.execute(
+        "SELECT c.id,c.name,c.note,s.name school FROM class_students m JOIN classes c ON c.id=m.class_id "
+        "JOIN schools s ON s.id=c.school_id WHERE m.student_id=? ORDER BY s.name,c.name", (student_id,))]
+
+
+def teachers_of(con, class_id: int) -> list[str]:
+    return [r["name"] for r in con.execute(
+        "SELECT u.name FROM class_teachers t JOIN users u ON u.id=t.user_id WHERE t.class_id=? ORDER BY u.name", (class_id,))]
+
+
 @app.get("/api/me")
 def me(user: User, con: DB):
-    students = []
-    for s in con.execute("SELECT u.id,u.name,l.kind,u.managed_by FROM links l JOIN users u ON u.id=l.student_id "
-                         "WHERE l.viewer_id=? ORDER BY u.name", (user["id"],)):
-        q = con.execute(
-            f"SELECT MAX(day) last, SUM(day>=:w) n, SUM({unread_sql()}) unread, "
-            "SUM(p.audio IS NOT NULL AND NOT EXISTS(SELECT 1 FROM comments c WHERE c.practice_id=p.id"
-            " AND c.user_id=:me)) waiting FROM practices p WHERE student_id=:s",
-            {"me": user["id"], "s": s["id"],
-             "w": (datetime.now(timezone.utc).date() - timedelta(days=6)).isoformat()}).fetchone()
-        students.append({"id": s["id"], "name": s["name"], "kind": s["kind"], "last_day": q["last"],
-                         "week_count": q["n"] or 0, "unread": q["unread"] or 0,
-                         "waiting": q["waiting"] or 0})
+    students = [{"id": s["id"], "name": s["name"], "kind": s["kind"], "manager": s["managed_by"] == user["id"],
+                 **activity(con, user, s["id"]), "classes": classes_of(con, s["id"])}
+                for s in con.execute("SELECT u.id,u.name,l.kind,u.managed_by FROM viewers l JOIN users u "
+                                     "ON u.id=l.student_id WHERE l.viewer_id=? ORDER BY u.name", (user["id"],))]
+    if user["role"] == "teacher":  # ほかの先生のクラスのことは、担当でない先生には見せない
+        mine = {r["class_id"] for r in con.execute("SELECT class_id FROM class_teachers WHERE user_id=?", (user["id"],))}
+        for s in students:
+            s["classes"] = [c for c in s["classes"] if c["id"] in mine]
+    schools = [dict(r) for r in con.execute(
+        "SELECT s.id,s.name,s.owner_id=t.user_id owner,(SELECT COUNT(*) FROM classes WHERE school_id=s.id) classes "
+        "FROM staff t JOIN schools s ON s.id=t.school_id WHERE t.user_id=? ORDER BY s.name", (user["id"],))]
     return {"id": user["id"], "name": user["name"], "role": user["role"], "login": user["login"],
-            "students": students}
+            "students": students, "schools": schools}
 
 
 @app.post("/api/children")
@@ -415,12 +440,24 @@ def invite(student_id: int, body: InviteBody, user: User, con: DB):
 
 class CodeBody(BaseModel):
     code: Annotated[str, StringConstraints(max_length=40)]
+    students: list[int] | None = None  # クラスのコードのとき、入る生徒
 
 
 @app.post("/api/redeem")
 def redeem(body: CodeBody, user: User, con: DB):
-    throttle(f"redeem:{user['id']}")
+    throttle(f"redeem:{user['id']}", 20)
     code = clean_code(body.code)
+    school = con.execute("SELECT school_id FROM staff_invites WHERE code=? AND expires>?", (code, time.time())).fetchone()
+    if school:
+        if user["role"] != "teacher":
+            raise HTTPException(400, "これは先生用の招待コードです。先生として登録したアカウントで使ってください。")
+        con.execute("INSERT OR IGNORE INTO staff VALUES(?,?)", (school["school_id"], user["id"]))
+        con.execute("DELETE FROM staff_invites WHERE code=?", (code,))
+        return {"school_id": school["school_id"]}
+    c = con.execute("SELECT c.*,s.name school FROM classes c JOIN schools s ON s.id=c.school_id WHERE c.code=?",
+                    (code,)).fetchone()
+    if c:
+        return join_class(con, user, c, body.students)
     row = con.execute("SELECT * FROM invites WHERE code=? AND expires>?", (code, time.time())).fetchone()
     if not row:
         raise HTTPException(404, "招待コードが違うか、期限が切れています。")
@@ -433,6 +470,26 @@ def redeem(body: CodeBody, user: User, con: DB):
     return {"student_id": row["student_id"]}
 
 
+def join_class(con, user, c, students: list[int] | None):
+    """クラスに入る。students がなければ、確かめるための内容だけを返す（まだ何も共有しない）。"""
+    if user["role"] == "teacher":
+        raise HTTPException(400, "これは生徒用のクラスコードです。生徒か保護者のアカウントで使ってください。")
+    if user["managed_by"]:
+        raise HTTPException(403, "クラスに入る手続きは、アカウントを作った保護者が行います。保護者にこのコードを渡してください。")
+    if user["role"] == "student":
+        mine = [{"id": user["id"], "name": user["name"]}]
+    else:
+        mine = [dict(r) for r in con.execute("SELECT id,name FROM users WHERE managed_by=? ORDER BY name", (user["id"],))]
+    if students is None:
+        already = {r["student_id"] for r in con.execute("SELECT student_id FROM class_students WHERE class_id=?", (c["id"],))}
+        return {"class": {"name": c["name"], "note": c["note"], "school": c["school"], "teachers": teachers_of(con, c["id"])},
+                "students": [{**s, "joined": s["id"] in already} for s in mine]}
+    if not students or not set(students) <= {s["id"] for s in mine}:
+        raise HTTPException(422, "クラスに入る人を選んでください。")
+    con.executemany("INSERT OR IGNORE INTO class_students VALUES(?,?)", [(c["id"], s) for s in set(students)])
+    return {"joined": len(set(students))}
+
+
 @app.delete("/api/links/{link_id}")
 def unlink(link_id: int, user: User, con: DB):
     row = con.execute("SELECT l.*,u.managed_by FROM links l JOIN users u ON u.id=l.student_id "
@@ -443,6 +500,194 @@ def unlink(link_id: int, user: User, con: DB):
     if row["viewer_id"] == row["managed_by"]:
         raise HTTPException(400, "お子さまのアカウントを管理している保護者は外せません。")
     con.execute("DELETE FROM links WHERE id=?", (link_id,))
+    return {"ok": True}
+
+
+# ---------- 教室・クラス ----------
+# 記録を見られるのは、担当になっている先生だけ。代表でも、担当でなければ名簿しか見えない。
+
+def school_of(con, user, school_id: int, owner: bool = False):
+    s = con.execute("SELECT s.* FROM schools s JOIN staff t ON t.school_id=s.id WHERE s.id=? AND t.user_id=?",
+                    (school_id, user["id"])).fetchone()
+    if not s:
+        raise HTTPException(404, "見つかりません。")
+    need(not owner or s["owner_id"] == user["id"])
+    return s
+
+
+def class_of(con, user, class_id: int):
+    """クラスと、担当かどうか。代表か担当の先生だけが開ける。"""
+    c = con.execute("SELECT * FROM classes WHERE id=?", (class_id,)).fetchone()
+    if not c:
+        raise HTTPException(404, "見つかりません。")
+    s = school_of(con, user, c["school_id"])
+    mine = con.execute("SELECT 1 FROM class_teachers WHERE class_id=? AND user_id=?", (class_id, user["id"])).fetchone() is not None
+    need(mine or s["owner_id"] == user["id"])
+    return c, s, mine
+
+
+class SchoolBody(BaseModel):
+    name: Name
+
+
+class ClassBody(SchoolBody):
+    note: Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)] = ""
+
+
+class UserBody(BaseModel):
+    user_id: int
+
+
+@app.post("/api/schools")
+def add_school(body: SchoolBody, user: User, con: DB):
+    need(user["role"] == "teacher")
+    if con.execute("SELECT COUNT(*) n FROM schools WHERE owner_id=?", (user["id"],)).fetchone()["n"] >= 10:
+        raise HTTPException(400, "1 人で作れる教室は 10 までです。")
+    sid = con.execute("INSERT INTO schools(name,owner_id) VALUES(?,?)", (body.name, user["id"])).lastrowid
+    con.execute("INSERT INTO staff VALUES(?,?)", (sid, user["id"]))
+    return {"id": sid}
+
+
+@app.get("/api/schools/{school_id}")
+def school(school_id: int, user: User, con: DB):
+    s = school_of(con, user, school_id)
+    owner = s["owner_id"] == user["id"]
+    classes = []
+    for c in con.execute(
+            "SELECT id,name,note,(SELECT COUNT(*) FROM class_students WHERE class_id=c.id) students,"
+            "EXISTS(SELECT 1 FROM class_teachers WHERE class_id=c.id AND user_id=?) mine FROM classes c "
+            "WHERE school_id=? ORDER BY name", (user["id"], school_id)):
+        classes.append({**dict(c), "mine": bool(c["mine"]), "open": owner or bool(c["mine"]), "teachers": teachers_of(con, c["id"])})
+    staff = [{"id": r["id"], "name": r["name"], "owner": r["id"] == s["owner_id"]} for r in con.execute(
+        "SELECT u.id,u.name FROM staff t JOIN users u ON u.id=t.user_id WHERE t.school_id=? ORDER BY u.id<>?,u.name",
+        (school_id, s["owner_id"]))]
+    return {"id": s["id"], "name": s["name"], "owner": owner, "classes": classes, "staff": staff}
+
+
+@app.put("/api/schools/{school_id}")
+def rename_school(school_id: int, body: SchoolBody, user: User, con: DB):
+    school_of(con, user, school_id, owner=True)
+    con.execute("UPDATE schools SET name=? WHERE id=?", (body.name, school_id))
+    return {"ok": True}
+
+
+@app.delete("/api/schools/{school_id}")
+def delete_school(school_id: int, user: User, con: DB):
+    school_of(con, user, school_id, owner=True)
+    con.execute("DELETE FROM schools WHERE id=?", (school_id,))
+    return {"ok": True}
+
+
+@app.post("/api/schools/{school_id}/invites")
+def invite_staff(school_id: int, user: User, con: DB):
+    school_of(con, user, school_id, owner=True)
+    code = make_code(8)
+    con.execute("DELETE FROM staff_invites WHERE expires<? OR school_id=?", (time.time(), school_id))
+    con.execute("INSERT INTO staff_invites VALUES(?,?,?)", (code, school_id, time.time() + INVITE_DAYS * 86400))
+    return {"code": code, "days": INVITE_DAYS}
+
+
+@app.post("/api/schools/{school_id}/owner")
+def hand_over(school_id: int, body: UserBody, user: User, con: DB):
+    school_of(con, user, school_id, owner=True)
+    if not con.execute("SELECT 1 FROM staff WHERE school_id=? AND user_id=?", (school_id, body.user_id)).fetchone():
+        raise HTTPException(404, "見つかりません。")
+    con.execute("UPDATE schools SET owner_id=? WHERE id=?", (body.user_id, school_id))
+    return {"ok": True}
+
+
+@app.delete("/api/schools/{school_id}/staff/{user_id}")
+def remove_staff(school_id: int, user_id: int, user: User, con: DB):
+    s = school_of(con, user, school_id, owner=user_id != user["id"])
+    if user_id == s["owner_id"]:
+        raise HTTPException(400, "代表の先生は外せません。先に代表を交代してください。")
+    con.execute("DELETE FROM staff WHERE school_id=? AND user_id=?", (school_id, user_id))
+    con.execute("DELETE FROM class_teachers WHERE user_id=? AND class_id IN (SELECT id FROM classes WHERE school_id=?)",
+                (user_id, school_id))
+    return {"ok": True}
+
+
+@app.post("/api/schools/{school_id}/classes")
+def add_class(school_id: int, body: ClassBody, user: User, con: DB):
+    school_of(con, user, school_id)
+    if con.execute("SELECT COUNT(*) n FROM classes WHERE school_id=?", (school_id,)).fetchone()["n"] >= 100:
+        raise HTTPException(400, "1 つの教室に作れるクラスは 100 までです。")
+    cid = con.execute("INSERT INTO classes(school_id,name,note,code) VALUES(?,?,?,?)",
+                      (school_id, body.name, body.note, make_code(8))).lastrowid
+    con.execute("INSERT INTO class_teachers VALUES(?,?)", (cid, user["id"]))
+    return {"id": cid}
+
+
+@app.get("/api/classes/{class_id}")
+def class_page(class_id: int, user: User, con: DB):
+    c, s, mine = class_of(con, user, class_id)
+    students = [{"id": r["id"], "name": r["name"],
+                 "parents": [p["name"] for p in con.execute(
+                     "SELECT u.name FROM links l JOIN users u ON u.id=l.viewer_id WHERE l.student_id=? AND l.kind='parent' "
+                     "ORDER BY u.name", (r["id"],))],
+                 **(activity(con, user, r["id"]) if mine else {})}
+                for r in con.execute("SELECT u.id,u.name FROM class_students m JOIN users u ON u.id=m.student_id "
+                                     "WHERE m.class_id=? ORDER BY u.name", (class_id,))]
+    staff = [{"id": r["id"], "name": r["name"], "on": bool(r["on_"])} for r in con.execute(
+        "SELECT u.id,u.name,EXISTS(SELECT 1 FROM class_teachers WHERE class_id=? AND user_id=u.id) on_ "
+        "FROM staff t JOIN users u ON u.id=t.user_id WHERE t.school_id=? ORDER BY u.name", (class_id, s["id"]))]
+    return {"id": c["id"], "name": c["name"], "note": c["note"], "code": c["code"], "mine": mine,
+            "owner": s["owner_id"] == user["id"], "school": {"id": s["id"], "name": s["name"]},
+            "students": students, "staff": staff}
+
+
+@app.put("/api/classes/{class_id}")
+def edit_class(class_id: int, body: ClassBody, user: User, con: DB):
+    class_of(con, user, class_id)
+    con.execute("UPDATE classes SET name=?,note=? WHERE id=?", (body.name, body.note, class_id))
+    return {"ok": True}
+
+
+@app.delete("/api/classes/{class_id}")
+def delete_class(class_id: int, user: User, con: DB):
+    class_of(con, user, class_id)
+    con.execute("DELETE FROM classes WHERE id=?", (class_id,))
+    return {"ok": True}
+
+
+@app.post("/api/classes/{class_id}/code")
+def renew_class_code(class_id: int, user: User, con: DB):
+    class_of(con, user, class_id)
+    code = make_code(8)
+    con.execute("UPDATE classes SET code=? WHERE id=?", (code, class_id))
+    return {"code": code}
+
+
+@app.delete("/api/classes/{class_id}/code")
+def stop_class_code(class_id: int, user: User, con: DB):
+    class_of(con, user, class_id)
+    con.execute("UPDATE classes SET code=NULL WHERE id=?", (class_id,))
+    return {"ok": True}
+
+
+class TeachersBody(BaseModel):
+    users: list[int]
+
+
+@app.put("/api/classes/{class_id}/teachers")
+def set_class_teachers(class_id: int, body: TeachersBody, user: User, con: DB):
+    _, s, _ = class_of(con, user, class_id)
+    need(s["owner_id"] == user["id"])
+    staff = {r["user_id"] for r in con.execute("SELECT user_id FROM staff WHERE school_id=?", (s["id"],))}
+    if not set(body.users) <= staff:
+        raise HTTPException(422, "教室の先生から選んでください。")
+    con.execute("DELETE FROM class_teachers WHERE class_id=?", (class_id,))
+    con.executemany("INSERT INTO class_teachers VALUES(?,?)", [(class_id, u) for u in set(body.users)])
+    return {"ok": True}
+
+
+@app.delete("/api/classes/{class_id}/students/{student_id}")
+def leave_class(class_id: int, student_id: int, user: User, con: DB):
+    """先生が外すか、本人（子どものアカウントでは保護者）がやめる。"""
+    if not is_manager(con, user, student_id):
+        class_of(con, user, class_id)
+    if not con.execute("DELETE FROM class_students WHERE class_id=? AND student_id=?", (class_id, student_id)).rowcount:
+        raise HTTPException(404, "見つかりません。")
     return {"ok": True}
 
 
@@ -482,6 +727,7 @@ def student(student_id: int, today: str, user: User, con: DB):
         "JOIN users s ON s.id=l.student_id WHERE l.student_id=? ORDER BY l.kind,u.name", (student_id,))]
     return {"id": s["id"], "name": s["name"], "relation": rel, "manager": is_manager(con, user, student_id),
             "managed": s["managed_by"] is not None, "pieces": pieces, "recent": recent, "links": links,
+            "classes": [] if rel == "teacher" else classes_of(con, student_id),
             "habit": growth.habit(days, date.fromisoformat(today))}
 
 

@@ -48,6 +48,29 @@ CREATE TABLE IF NOT EXISTS seen(
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   practice_id INTEGER NOT NULL REFERENCES practices(id) ON DELETE CASCADE,
   comment_id INTEGER NOT NULL, PRIMARY KEY(user_id, practice_id));
+CREATE TABLE IF NOT EXISTS schools(          -- 教室。owner は代表の先生
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL,
+  owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS staff(            -- 教室の先生（代表を含む）
+  school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, PRIMARY KEY(school_id, user_id));
+CREATE TABLE IF NOT EXISTS staff_invites(
+  code TEXT PRIMARY KEY, school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+  expires REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS classes(
+  id INTEGER PRIMARY KEY, school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', code TEXT UNIQUE);   -- code が空なら募集停止
+CREATE TABLE IF NOT EXISTS class_teachers(
+  class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, PRIMARY KEY(class_id, user_id));
+CREATE TABLE IF NOT EXISTS class_students(
+  class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+  student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, PRIMARY KEY(class_id, student_id));
+CREATE INDEX IF NOT EXISTS class_students_by_student ON class_students(student_id);
+-- 生徒の記録を見られる人: 直接つながった人と、生徒が入っているクラスの担当の先生
+CREATE VIEW IF NOT EXISTS viewers AS
+  SELECT student_id, viewer_id, kind FROM links
+  UNION SELECT s.student_id, t.user_id, 'teacher' FROM class_students s JOIN class_teachers t ON t.class_id=s.class_id;
 """
 
 
