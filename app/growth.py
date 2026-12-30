@@ -9,7 +9,7 @@ MASTERED, LEARNING = 85, 60
 ONE_HAND_CAP = 84  # 片手練習だけでは「仕上がり」にしない
 
 
-def progress(measures: int, staves: int, takes: list[dict]) -> dict:
+def progress(measures: int, staves: int, takes: list[dict], skip=()) -> dict:
     """小節ごとの最新の出来と、曲全体の進み具合。takes は古い順。"""
     latest: list[int | None] = [None] * measures
     both: set[int] = set()
@@ -20,7 +20,7 @@ def progress(measures: int, staves: int, takes: list[dict]) -> dict:
         partial = staves > 1 and t["hand"] != "both"
         for m in r["measures"]:
             i = m["i"]
-            if i >= measures or (partial and i in both):
+            if i >= measures or i in skip or (partial and i in both):
                 continue
             if partial:
                 latest[i] = min(m["score"], ONE_HAND_CAP)
@@ -29,8 +29,9 @@ def progress(measures: int, staves: int, takes: list[dict]) -> dict:
                 both.add(i)
     done = sum(1 for s in latest if s is not None and s >= MASTERED)
     tried = sum(1 for s in latest if s is not None)
-    return {"measures": latest, "mastered": done, "tried": tried, "total": measures,
-            "percent": round(100 * done / measures) if measures else 0}
+    total = measures - len(skip)
+    return {"measures": latest, "mastered": done, "tried": tried, "total": total,
+            "percent": round(100 * done / total) if total else 0}
 
 
 def _shared(a: dict, b: dict) -> list[tuple[int, int]]:

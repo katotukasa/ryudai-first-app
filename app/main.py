@@ -20,11 +20,12 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, StringConstraints
 
-from . import analysis, db, growth, score as sc
+from . import analysis, db, growth, omr, score as sc
 
 HERE = Path(__file__).resolve().parent
 COOKIE, SESSION_DAYS, INVITE_DAYS = "session", 60, 7
 MAX_BODY = 90 * 1024 * 1024
+QUOTA = int(os.environ.get("QUOTA_MB", "3000")) * 1024 * 1024  # 生徒 1 人が使える容量
 CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 SAMPLES = ("twinkle", "ode", "minuet")
 
@@ -32,6 +33,7 @@ SAMPLES = ("twinkle", "ode", "minuet")
 @asynccontextmanager
 async def lifespan(_):
     db.init()
+    omr.resume()
     yield
 
 
@@ -134,6 +136,7 @@ class NewChild(BaseModel):
 
 
 class NewUser(NewChild):
+    signup_code: Annotated[str, StringConstraints(max_length=100)] = ""
     role: Literal["student", "teacher", "parent"]
 
 
@@ -160,11 +163,64 @@ def start_session(con, request: Request, response: Response, user_id: int) -> No
                         samesite="lax", secure=secure)
 
 
+def make_code(n: int) -> str:
+    return "".join(secrets.choice(CODE_CHARS) for _ in range(n))
+
+
+def clean_code(code: str) -> str:
+    return "".join(c for c in code.upper() if c.isalnum())
+
+
+def new_recovery(con, user_id: int) -> str:
+    code = make_code(16)
+    con.execute("UPDATE users SET recovery=? WHERE id=?", (token_hash(code), user_id))
+    return "-".join(code[i:i + 4] for i in range(0, 16, 4))
+
+
+@app.get("/api/health")
+def health(con: DB):
+    con.execute("SELECT 1 FROM users LIMIT 1").fetchone()
+    return {"ok": True}
+
+
+@app.get("/api/config")
+def config():
+    return {"signup_code": bool(os.environ.get("SIGNUP_CODE"))}
+
+
 @app.post("/api/register")
 def register(body: NewUser, request: Request, response: Response, con: DB):
     throttle(f"reg:{request.client.host if request.client else ''}", 30, 3600)
-    start_session(con, request, response, add_user(con, body, body.role))
-    return {"ok": True}
+    wanted = os.environ.get("SIGNUP_CODE")
+    if wanted and not hmac.compare_digest(body.signup_code.strip().encode(), wanted.encode()):
+        raise HTTPException(403, "登録コードが違います。試験公開中のため、登録には運営者から受け取ったコードが必要です。")
+    uid = add_user(con, body, body.role)
+    start_session(con, request, response, uid)
+    return {"recovery": new_recovery(con, uid)}
+
+
+class ResetBody(BaseModel):
+    login: Annotated[str, StringConstraints(max_length=100)]
+    code: Annotated[str, StringConstraints(max_length=60)]
+    password: Password
+
+
+def set_password(con, user_id: int, password: str) -> None:
+    con.execute("UPDATE users SET pw=? WHERE id=?", (hash_pw(password), user_id))
+    con.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+
+
+@app.post("/api/reset")
+def reset(body: ResetBody, request: Request, response: Response, con: DB):
+    """登録時に渡した再設定コードで、パスワードを決め直す。コードは新しいものに替わる。"""
+    throttle(f"reset:{body.login.lower()}")
+    row = con.execute("SELECT id FROM users WHERE login=? AND recovery=?",
+                      (body.login, token_hash(clean_code(body.code)))).fetchone()
+    if not row:
+        raise HTTPException(401, "ログイン ID か再設定コードが違います。")
+    set_password(con, row["id"], body.password)
+    start_session(con, request, response, row["id"])
+    return {"recovery": new_recovery(con, row["id"])}
 
 
 @app.post("/api/login")
@@ -183,6 +239,65 @@ def login(body: Credentials, request: Request, response: Response, con: DB):
 def logout(request: Request, response: Response, con: DB):
     con.execute("DELETE FROM sessions WHERE token=?", (token_hash(request.cookies.get(COOKIE, "")),))
     response.delete_cookie(COOKIE)
+    return {"ok": True}
+
+
+class ChildPassword(BaseModel):
+    password: Password
+
+
+class PasswordBody(BaseModel):
+    password: Annotated[str, StringConstraints(max_length=200)]
+
+
+def erase_user(con, user_id: int) -> None:
+    files = student_files(con, user_id)
+    con.execute("DELETE FROM users WHERE id=?", (user_id,))
+    con.commit()
+    db.drop_files(files)
+
+
+def confirm_password(user, password: str) -> None:
+    throttle(f"confirm:{user['id']}")
+    if not check_pw(password, user["pw"]):
+        raise HTTPException(403, "パスワードが違います。")
+
+
+@app.post("/api/me/recovery")
+def renew_recovery(body: PasswordBody, user: User, con: DB):
+    confirm_password(user, body.password)
+    return {"recovery": new_recovery(con, user["id"])}
+
+
+@app.post("/api/me/delete")
+def delete_me(body: PasswordBody, user: User, response: Response, con: DB):
+    confirm_password(user, body.password)
+    if user["managed_by"]:
+        raise HTTPException(403, "このアカウントは、作った保護者だけが削除できます。")
+    if con.execute("SELECT 1 FROM users WHERE managed_by=?", (user["id"],)).fetchone():
+        raise HTTPException(400, "先に、お子さまのアカウントを削除してください。")
+    erase_user(con, user["id"])
+    response.delete_cookie(COOKIE)
+    return {"ok": True}
+
+
+def child_of(con, user, student_id: int) -> None:
+    if not con.execute("SELECT 1 FROM users WHERE id=? AND managed_by=?", (student_id, user["id"])).fetchone():
+        raise HTTPException(404, "見つかりません。")
+
+
+@app.post("/api/children/{student_id}/password")
+def child_password(student_id: int, body: ChildPassword, user: User, con: DB):
+    child_of(con, user, student_id)
+    set_password(con, student_id, body.password)
+    return {"ok": True}
+
+
+@app.post("/api/children/{student_id}/delete")
+def delete_child(student_id: int, body: PasswordBody, user: User, con: DB):
+    child_of(con, user, student_id)
+    confirm_password(user, body.password)
+    erase_user(con, student_id)
     return {"ok": True}
 
 
@@ -288,7 +403,7 @@ class InviteBody(BaseModel):
 def invite(student_id: int, body: InviteBody, user: User, con: DB):
     access(con, user, student_id)
     need(is_manager(con, user, student_id))
-    code = "".join(secrets.choice(CODE_CHARS) for _ in range(8))
+    code = make_code(8)
     con.execute("DELETE FROM invites WHERE expires<? OR (student_id=? AND kind=?)",
                 (time.time(), student_id, body.kind))
     con.execute("INSERT INTO invites VALUES(?,?,?,?)",
@@ -303,7 +418,7 @@ class CodeBody(BaseModel):
 @app.post("/api/redeem")
 def redeem(body: CodeBody, user: User, con: DB):
     throttle(f"redeem:{user['id']}")
-    code = "".join(c for c in body.code.upper() if c.isalnum())
+    code = clean_code(body.code)
     row = con.execute("SELECT * FROM invites WHERE code=? AND expires>?", (code, time.time())).fetchone()
     if not row:
         raise HTTPException(404, "招待コードが違うか、期限が切れています。")
@@ -345,9 +460,9 @@ def student(student_id: int, today: str, user: User, con: DB):
     for p in con.execute("SELECT * FROM pieces WHERE student_id=? ORDER BY id DESC", (student_id,)):
         meta, takes = json.loads(p["meta"]), takes_of(con, p["id"])
         pieces.append({
-            "id": p["id"], "title": p["title"], "composer": p["composer"], "kind": p["kind"],
+            "id": p["id"], "title": p["title"], "composer": p["composer"], "kind": p["kind"], "status": p["status"],
             "count": len(takes), "last_day": max((t["day"] for t in takes), default=None),
-            "progress": growth.progress(meta["measures"], meta["staves"], takes) if p["kind"] == "xml" else None})
+            "progress": growth.progress(meta["measures"], meta["staves"], takes, meta.get("skip", ())) if p["kind"] == "xml" else None})
     pieces.sort(key=lambda p: p["last_day"] or "9999", reverse=True)
     days = {r["day"]: r["s"] for r in con.execute(
         "SELECT day,SUM(seconds) s FROM practices WHERE student_id=? GROUP BY day", (student_id,))}
@@ -389,51 +504,86 @@ def log_practice(student_id: int, body: LogBody, user: User, con: DB):
 
 # ---------- 曲 ----------
 
-def sniff(data: bytes) -> tuple[str, str] | None:
-    for magic, mime, ext in ((b"%PDF-", "application/pdf", ".pdf"), (b"\x89PNG\r\n", "image/png", ".png"),
-                             (b"\xff\xd8\xff", "image/jpeg", ".jpg")):
-        if data.startswith(magic):
-            return mime, ext
-    return None
+def student_files(con, student_id: int) -> list[str]:
+    files = []
+    for r in con.execute("SELECT file,sources FROM pieces WHERE student_id=?", (student_id,)):
+        files += [r["file"], *json.loads(r["sources"])]
+    return files + [r["audio"] for r in con.execute(
+        "SELECT audio FROM practices WHERE student_id=?", (student_id,))]
+
+
+def check_quota(con, student_id: int) -> None:
+    used = sum(db.file_path(n).stat().st_size for n in student_files(con, student_id)
+               if n and db.file_path(n).exists())
+    if used > QUOTA:
+        raise HTTPException(413, "保存できる容量がいっぱいです。使わない録音や曲を削除してください。")
+
+
+def read_upload(file: UploadFile) -> bytes:
+    data = file.file.read(sc.MAX_XML_BYTES + 1)
+    if len(data) > sc.MAX_XML_BYTES:
+        raise HTTPException(413, "楽譜ファイルは 1 つ 20MB までです。")
+    return data
+
+
+def load_score(data: bytes) -> tuple[bytes, sc.Score]:
+    try:
+        xml = sc.read_xml(data)
+        return xml, sc.parse(xml)
+    except sc.ScoreError as e:
+        raise HTTPException(422, str(e)) from None
+
+
+def start_reading(con, piece_id: int, student_id: int) -> None:
+    n = con.execute("SELECT COUNT(*) n FROM pieces WHERE student_id=? AND status='reading' AND id<>?",
+                    (student_id, piece_id)).fetchone()["n"]
+    if n >= 3:
+        raise HTTPException(429, "ほかの楽譜を読み取り中です。終わってから追加してください。")
+    con.execute("UPDATE pieces SET status='reading',error='' WHERE id=?", (piece_id,))
 
 
 @app.post("/api/students/{student_id}/pieces")
 def add_piece(student_id: int, user: User, con: DB, title: Annotated[str, Form(max_length=100)] = "",
-              sample: Annotated[str, Form()] = "", file: Annotated[UploadFile | None, File()] = None):
+              sample: Annotated[str, Form()] = "", file: Annotated[list[UploadFile] | None, File()] = None):
     access(con, user, student_id)
+    check_quota(con, student_id)
     if sample:
         if sample not in SAMPLES:
             raise HTTPException(422, "サンプルが見つかりません。")
-        data = (HERE / "samples" / f"{sample}.musicxml").read_bytes()
+        datas, stem = [(HERE / "samples" / f"{sample}.musicxml").read_bytes()], ""
     elif file:
-        data = file.file.read(sc.MAX_XML_BYTES + 1)
-        if len(data) > sc.MAX_XML_BYTES:
-            raise HTTPException(413, "楽譜ファイルは 20MB までです。")
+        if len(file) > omr.MAX_PAGES:
+            raise HTTPException(422, f"楽譜は {omr.MAX_PAGES} ページまでです。")
+        datas, stem = [read_upload(f) for f in file], Path(file[0].filename or "").stem
     else:
         raise HTTPException(422, "楽譜ファイルを選んでください。")
     title = title.strip()
-    if kind := sniff(data):
-        mime, ext = kind
-        meta, composer = {"measures": 0, "staves": 0}, ""
-        title = title or Path(file.filename or "").stem or "無題の曲"
-        name = db.save_file(data, ext)
-        kind = "file"
-    else:
-        try:
-            xml = sc.read_xml(data)
-            s = sc.parse(xml)
-        except sc.ScoreError as e:
-            raise HTTPException(422, str(e)) from None
-        meta = {"measures": len(s.measures), "staves": len(s.staves), "tempo": round(s.tempo),
-                "repeats": s.has_repeats, "numbers": [m.number for m in s.measures]}
-        composer = s.composer[:100]
-        title = title or s.title or (Path(file.filename or "").stem if file else "")
-        name, mime, kind = db.save_file(xml, ".musicxml"), "application/xml", "xml"
-    pid = con.execute("INSERT INTO pieces(student_id,title,composer,kind,file,mime,meta,created) "
-                      "VALUES(?,?,?,?,?,?,?,?)",
-                      (student_id, title[:100] or "無題の曲", composer, kind, name, mime,
-                       json.dumps(meta), now_iso())).lastrowid
-    return {"id": pid}
+    try:
+        pictures = [omr.is_picture(d) for d in datas]
+        images = [p for d in datas for p in omr.pages(d)] if all(pictures) else []
+    except omr.ReadError as e:
+        raise HTTPException(422, str(e)) from None
+    if len(images) > omr.MAX_PAGES:
+        raise HTTPException(422, f"楽譜は {omr.MAX_PAGES} ページまでです。")
+
+    def insert(title, composer, kind, name, meta):
+        return con.execute(
+            "INSERT INTO pieces(student_id,title,composer,kind,file,mime,meta,created) VALUES(?,?,?,?,?,?,?,?)",
+            (student_id, title[:100] or "無題の曲", composer[:100], kind, name, "application/xml",
+             json.dumps(meta), now_iso())).lastrowid
+
+    if images:
+        pid = insert(title or stem, "", "file", "", {"measures": 0, "staves": 0})
+        start_reading(con, pid, student_id)
+        con.execute("UPDATE pieces SET sources=? WHERE id=?",
+                    (json.dumps([db.save_file(d, ".jpg") for d in images]), pid))
+        con.commit()
+        omr.enqueue(pid)
+        return {"id": pid}
+    if len(datas) > 1:
+        raise HTTPException(422, "まとめて選べるのは写真と PDF だけです。MusicXML は 1 つずつ追加してください。")
+    xml, s = load_score(datas[0])
+    return {"id": insert(title or s.title or stem, s.composer, "xml", db.save_file(xml, ".musicxml"), s.meta())}
 
 
 @app.get("/api/pieces/{piece_id}")
@@ -445,22 +595,86 @@ def piece(piece_id: int, user: User, con: DB):
              "scores": (t["result"] or {}).get("scores"), "bpm": (t["result"] or {}).get("bpm")}
             for t in takes]
     return {"id": p["id"], "student_id": p["student_id"], "title": p["title"], "composer": p["composer"],
-            "kind": p["kind"], "mime": p["mime"], "meta": meta, "relation": rel, "takes": rows,
-            "progress": growth.progress(meta["measures"], meta["staves"], takes) if p["kind"] == "xml" else None,
+            "kind": p["kind"], "status": p["status"], "error": p["error"],
+            "pages": len(json.loads(p["sources"])), "meta": meta, "relation": rel, "takes": rows,
+            "progress": growth.progress(meta["measures"], meta["staves"], takes, meta.get("skip", ()))
+            if p["kind"] == "xml" else None,
             "trend": growth.trend(takes)}
 
 
 @app.get("/api/pieces/{piece_id}/score")
 def piece_score(piece_id: int, user: User, con: DB):
     p, _ = piece_of(con, user, piece_id)
-    return FileResponse(db.file_path(p["file"]), media_type=p["mime"], content_disposition_type="inline")
+    if p["kind"] != "xml":
+        raise HTTPException(404, "見つかりません。")
+    return FileResponse(db.file_path(p["file"]), media_type="application/xml", filename=f"score-{piece_id}.musicxml")
+
+
+@app.get("/api/pieces/{piece_id}/pages/{n}")
+def piece_page(piece_id: int, n: int, user: User, con: DB):
+    p, _ = piece_of(con, user, piece_id)
+    names = json.loads(p["sources"])
+    if not 0 <= n < len(names):
+        raise HTTPException(404, "見つかりません。")
+    return FileResponse(db.file_path(names[n]), media_type="image/jpeg")
+
+
+@app.post("/api/pieces/{piece_id}/read")
+def read_again(piece_id: int, user: User, con: DB):
+    p, _ = piece_of(con, user, piece_id)
+    if p["status"] != "failed" or not json.loads(p["sources"]):
+        raise HTTPException(400, "この楽譜は読み取れません。")
+    start_reading(con, piece_id, p["student_id"])
+    con.commit()
+    omr.enqueue(piece_id)
+    return {"ok": True}
+
+
+class PieceBody(BaseModel):
+    title: Name
+    tempo: int
+    skip: list[int]
+
+
+@app.put("/api/pieces/{piece_id}")
+def edit_piece(piece_id: int, body: PieceBody, user: User, con: DB):
+    """曲名、目標の速さ、採点から外す小節を決める。読み取った楽譜の確認もこれで終わる。"""
+    p, _ = piece_of(con, user, piece_id)
+    meta = json.loads(p["meta"])
+    skip = sorted(set(body.skip))
+    if p["kind"] != "xml" or not 20 <= body.tempo <= 300 or any(not 0 <= i < meta["measures"] for i in skip):
+        raise HTTPException(422, "速さは 20〜300 で入力してください。")
+    if len(skip) == meta["measures"]:
+        raise HTTPException(422, "すべての小節を採点から外すことはできません。")
+    meta.update(tempo=body.tempo, skip=skip)
+    con.execute("UPDATE pieces SET title=?,meta=?,status='ready' WHERE id=?",
+                (body.title, json.dumps(meta), piece_id))
+    return {"ok": True}
+
+
+@app.post("/api/pieces/{piece_id}/score")
+def replace_score(piece_id: int, user: User, con: DB, file: Annotated[UploadFile, File()]):
+    """楽譜ソフトで直した MusicXML に差し替える。"""
+    p, _ = piece_of(con, user, piece_id)
+    if p["status"] == "reading":
+        raise HTTPException(409, "読み取り中です。終わってから差し替えてください。")
+    xml, s = load_score(read_upload(file))
+    old, meta = json.loads(p["meta"]), s.meta()
+    graded = con.execute("SELECT 1 FROM practices WHERE piece_id=? AND result IS NOT NULL", (piece_id,)).fetchone()
+    if graded and old["measures"] != meta["measures"]:
+        raise HTTPException(409, "小節の数が変わるため、これまでの採点と合わなくなります。新しい曲として追加してください。")
+    con.execute("UPDATE pieces SET kind='xml',status='review',error='',file=?,meta=? WHERE id=?",
+                (db.save_file(xml, ".musicxml"), json.dumps(meta), piece_id))
+    con.commit()
+    db.drop_files([p["file"]])
+    return {"ok": True}
 
 
 @app.delete("/api/pieces/{piece_id}")
 def delete_piece(piece_id: int, user: User, con: DB):
     p, rel = piece_of(con, user, piece_id)
     need(rel == "self" or is_manager(con, user, p["student_id"]))
-    files = [p["file"], *(r["audio"] for r in con.execute(
+    files = [p["file"], *json.loads(p["sources"]), *(r["audio"] for r in con.execute(
         "SELECT audio FROM practices WHERE piece_id=?", (piece_id,)))]
     con.execute("DELETE FROM pieces WHERE id=?", (piece_id,))
     con.commit()
@@ -482,6 +696,9 @@ def add_practice(piece_id: int, user: User, con: DB, day: Annotated[str, Form()]
                  memo: Annotated[str, Form(max_length=1000)] = ""):
     p, rel = piece_of(con, user, piece_id)
     need(rel != "teacher")
+    if p["status"] == "review":
+        raise HTTPException(409, "先に、読み取った楽譜を確認してください。")
+    check_quota(con, p["student_id"])
     day = local_day(day)
     meta = json.loads(p["meta"])
     end = meta["measures"] - 1
@@ -491,12 +708,14 @@ def add_practice(piece_id: int, user: User, con: DB, day: Annotated[str, Form()]
     data = audio.file.read()
     try:
         if p["kind"] == "xml":
+            s = sc.parse(db.file_path(p["file"]).read_bytes())
+            s.tempo = meta["tempo"]
             with _grading:
-                result = analysis.analyze(data, sc.parse(db.file_path(p["file"]).read_bytes()),
-                                          first, last, hand, repeats)
+                result = analysis.analyze(data, s, first, last, hand, repeats, frozenset(meta.get("skip", ())))
             seconds = result["duration"]
         else:
             result, seconds = None, len(analysis.load_wav(data)) / analysis.SR
+            first = last = None
     except analysis.AudioError as e:
         raise HTTPException(422, str(e)) from None
     name = db.save_file(data, ".wav")
@@ -529,8 +748,8 @@ def practice(practice_id: int, user: User, con: DB):
                                     "memo", "result")},
             "audio": bool(take["audio"]), "relation": rel, "compare": comp, "advice": tips,
             "comments": comments,
-            "piece": {"id": p["id"], "title": p["title"], "kind": p["kind"], "mime": p["mime"],
-                      "meta": meta} if p else None,
+            "piece": {"id": p["id"], "title": p["title"], "kind": p["kind"],
+                      "pages": len(json.loads(p["sources"])), "meta": meta} if p else None,
             "can_delete": rel == "self" or is_manager(con, user, row["student_id"])}
 
 

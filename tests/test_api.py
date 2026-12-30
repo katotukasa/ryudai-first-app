@@ -115,17 +115,14 @@ def test_invites_are_single_use_and_role_bound(make):
     assert t.post("/api/redeem", json={"code": code}).status_code == 404
 
 
-def test_photo_score_and_bad_uploads(make, wav):
+def test_bad_uploads(make, wav):
     s = make("stu1")
     up = lambda name, data: s.post(f"/api/students/{s.uid}/pieces", files={"file": (name, data)})
-    r = up("ブルグミュラー.png", b"\x89PNG\r\n\x1a\n" + b"0" * 50)
-    pid = r.json()["id"]
-    d = s.get(f"/api/pieces/{pid}").json()
-    assert d["kind"] == "file" and d["title"] == "ブルグミュラー"
-    rid = record(s, pid, wav).json()["id"]
-    assert s.get(f"/api/practices/{rid}").json()["result"] is None
     assert up("x.html", b"<html><script>alert(1)</script></html>").status_code == 422
     assert up("x.xml", b"").status_code == 422
+    assert up("x.png", b"\x89PNG\r\n\x1a\nbroken").status_code == 422
+    assert up("x.pdf", b"%PDF-broken").status_code == 422
+    assert "HEIC" in up("x.heic", b"\0\0\0\x18ftypheic....").json()["detail"]
     pid = add_piece(s, s.uid)
     assert record(s, pid, b"not audio").status_code == 422
     assert record(s, pid, wav, first=5, last=2).status_code == 422
@@ -166,3 +163,110 @@ def test_growth():
     assert growth.spans([3, 4, 5, 8], [str(i + 1) for i in range(10)]) == "4〜6、9 小節"
     a = growth.advice(takes[3], c, ["1", "2", "3", "4"], 2)
     assert "3 小節" in a["next"][0]
+
+
+def wait_for(c, pid):
+    import time
+    for _ in range(600):
+        d = c.get(f"/api/pieces/{pid}").json()
+        if d["status"] != "reading":
+            return d
+        time.sleep(.1)
+    raise AssertionError("読み取りが終わらない")
+
+
+def picture(size=(300, 400), fmt="PNG"):
+    import io
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", size, "white").save(buf, fmt)
+    return buf.getvalue()
+
+
+def test_photo_is_read_reviewed_and_graded(make, wav, monkeypatch):
+    from app import omr
+    from tests.synth import SAMPLES
+    seen = []
+    monkeypatch.setattr(omr, "recognize", lambda images: seen.append(len(images)) or (SAMPLES / "twinkle.musicxml").read_bytes())
+    s, other = make("stu1"), make("stu2")
+    r = s.post(f"/api/students/{s.uid}/pieces", data={"title": "写真の曲"},
+               files=[("file", ("1.png", picture())), ("file", ("2.pdf", picture(fmt="PDF")))])
+    pid = r.json()["id"]
+    d = wait_for(s, pid)
+    assert seen == [2] and d["status"] == "review" and d["kind"] == "xml" and d["pages"] == 2
+    assert s.get(f"/api/pieces/{pid}/pages/1").content[:2] == b"\xff\xd8"
+    assert other.get(f"/api/pieces/{pid}/pages/1").status_code == 404
+    assert other.put(f"/api/pieces/{pid}", json={"title": "x", "tempo": 90, "skip": []}).status_code == 404
+    assert record(s, pid, wav).status_code == 409  # 確認が先
+    assert s.put(f"/api/pieces/{pid}", json={"title": "星", "tempo": 90, "skip": [99]}).status_code == 422
+    assert s.put(f"/api/pieces/{pid}", json={"title": "星", "tempo": 90, "skip": [2, 5]}).status_code == 200
+    t = s.get(f"/api/practices/{record(s, pid, wav).json()['id']}").json()["result"]
+    assert t["target_bpm"] == 90 and {2, 5}.isdisjoint(m["i"] for m in t["measures"]) and len(t["measures"]) == 10
+    p = s.get(f"/api/pieces/{pid}").json()["progress"]
+    assert p["total"] == 10 and p["percent"] >= 90
+    up = lambda name: s.post(f"/api/pieces/{pid}/score", files={"file": ("a.musicxml", (SAMPLES / f"{name}.musicxml").read_bytes())})
+    assert up("ode").status_code == 409 and up("twinkle").status_code == 200
+    s.delete(f"/api/pieces/{pid}")
+    assert not list((db.data_dir() / "files").iterdir())
+
+
+def test_failed_reading_keeps_the_photo_usable(make, wav, monkeypatch):
+    from app import omr
+
+    def fail(_):
+        raise omr.ReadError("五線が見つかりませんでした。")
+    monkeypatch.setattr(omr, "recognize", fail)
+    s = make("stu1")
+    pid = s.post(f"/api/students/{s.uid}/pieces", files={"file": ("a.jpg", picture(fmt="JPEG"))}).json()["id"]
+    d = wait_for(s, pid)
+    assert d["status"] == "failed" and "五線" in d["error"]
+    assert record(s, pid, wav).status_code == 200
+    assert s.post(f"/api/pieces/{pid}/read").status_code == 200
+    wait_for(s, pid)
+
+
+def test_password_reset_and_account_deletion(make, wav):
+    c = make()
+    code = c.post("/api/register", json={"login": "hana", "name": "花", "password": "password1", "role": "parent"}).json()["recovery"]
+    n = make()
+    bad = {"login": "hana", "code": "AAAA-BBBB", "password": "newpassword"}
+    assert n.post("/api/reset", json=bad).status_code == 401
+    r = n.post("/api/reset", json={**bad, "code": code.lower()})
+    assert r.status_code == 200 and r.json()["recovery"] != code
+    assert c.get("/api/me").status_code == 401 and n.get("/api/me").status_code == 200  # 以前のログインは切れる
+    assert make().post("/api/reset", json={**bad, "code": code}).status_code == 401  # 使い回せない
+
+    kid = n.post("/api/children", json={"login": "kid", "name": "子", "password": "password1"}).json()["id"]
+    record(n, add_piece(n, kid), wav)
+    k = make()
+    assert n.post(f"/api/children/{kid}/password", json={"password": "password2"}).status_code == 200
+    assert k.post("/api/login", json={"login": "kid", "password": "password2"}).status_code == 200
+    assert k.post("/api/me/delete", json={"password": "password2"}).status_code == 403
+    assert make("tea1", "teacher").post(f"/api/children/{kid}/delete", json={"password": "password1"}).status_code == 404
+    assert n.post("/api/me/delete", json={"password": "newpassword"}).status_code == 400
+    assert n.post(f"/api/children/{kid}/delete", json={"password": "wrong"}).status_code == 403
+    assert n.post(f"/api/children/{kid}/delete", json={"password": "newpassword"}).status_code == 200
+    assert not list((db.data_dir() / "files").iterdir())
+    assert n.post("/api/me/delete", json={"password": "newpassword"}).status_code == 200
+    assert n.get("/api/me").status_code == 401
+
+
+def test_signup_code(make, monkeypatch):
+    c = make()
+    monkeypatch.setenv("SIGNUP_CODE", "lesson-2027")
+    body = {"login": "hana", "name": "花", "password": "password1", "role": "student"}
+    assert c.get("/api/config").json()["signup_code"]
+    assert c.post("/api/register", json=body).status_code == 403
+    assert c.post("/api/register", json={**body, "signup_code": "lesson-2027"}).status_code == 200
+
+
+def test_interrupted_reading_is_resumed_once(make, monkeypatch):
+    from app import omr
+    from tests.synth import SAMPLES
+    s = make("stu1")
+    monkeypatch.setattr(omr, "enqueue", lambda _: None)  # 読み取り中にサーバーが止まった状態
+    pid = s.post(f"/api/students/{s.uid}/pieces", files={"file": ("a.jpg", picture(fmt="JPEG"))}).json()["id"]
+    omr.resume()
+    assert s.get(f"/api/pieces/{pid}").json()["status"] == "reading"
+    omr.resume()
+    assert s.get(f"/api/pieces/{pid}").json()["status"] == "failed"

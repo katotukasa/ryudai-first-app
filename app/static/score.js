@@ -8,19 +8,22 @@ const library = () => loading ??= new Promise((ok, ng) => {
   document.head.append(el);
 });
 
+// 元の写真・PDF
+export const pagesView = (piece) => h("div", { class: "score pages" }, Array.from({ length: piece.pages }, (_, i) =>
+  h("img", { src: `/api/pieces/${piece.id}/pages/${i}`, alt: `元の楽譜 ${i + 1}ページ`, loading: "lazy" })));
+
 // 楽譜を描き、小節ごとに押せる色つきの枠を重ねる。
 export function scoreView(piece, { values = [], onpick, notes = [] } = {}) {
   const box = h("div", { class: "score" });
   const url = `/api/pieces/${piece.id}/score`;
   const view = { el: box, now() {}, select() {} };
-  if (piece.kind === "file") {
-    box.append(piece.mime === "application/pdf" ? h("iframe", { src: url, title: "楽譜" }) : h("img", { src: url, alt: "楽譜" }));
-    return view;
-  }
+  if (piece.kind === "file") return { ...view, el: pagesView(piece) };
   const paper = h("div", { class: "osmd" }), layer = h("div");
   const wait = h("p", { class: "soft" }, "楽譜を開いています…");
   box.append(wait, paper);
   let bars = [], selected = null, current = null;
+  const off = new Set(piece.meta.skip);
+  view.skip = (i) => { off.has(i) ? off.delete(i) : off.add(i); bars[i]?.classList.toggle("off", off.has(i)); return [...off]; };
   view.now = (i) => {
     if (i === current) return;
     bars[current]?.classList.remove("now");
@@ -53,7 +56,7 @@ export function scoreView(piece, { values = [], onpick, notes = [] } = {}) {
           const a = m[0].PositionAndShape, z = m.at(-1).PositionAndShape;
           const pos = { left: a.AbsolutePosition.x * k + "px", top: (a.AbsolutePosition.y - 1.5) * k + "px" };
           const width = a.Size.width * k, v = values[i];
-          bars[i] = h("button", { type: "button", class: `bar s${level(v)}${notes.includes(i) ? " noted" : ""}`,
+          bars[i] = h("button", { type: "button", class: `bar s${level(v)}${notes.includes(i) ? " noted" : ""}${off.has(i) ? " off" : ""}`,
             "aria-label": `${piece.meta.numbers[i]}小節${v == null ? "" : ` ${v}点`}${notes.includes(i) ? " コメントあり" : ""}`, title: v == null ? null : `${v}点`,
             style: { ...pos, width: width + "px", height: (z.AbsolutePosition.y - a.AbsolutePosition.y + 7) * k + "px" },
             onclick: () => onpick?.(i) });

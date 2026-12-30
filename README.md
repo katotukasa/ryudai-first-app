@@ -7,7 +7,7 @@
 
 | 機能 | 内容 |
 |---|---|
-| 楽譜 | MusicXML（`.mxl` `.musicxml`）を取り込んで表示。PDF・写真の楽譜は録音とコメントのみ（自動採点なし）。サンプル 3 曲つき |
+| 楽譜 | MusicXML（`.mxl` `.musicxml`）を取り込んで表示。写真と PDF（10 ページまで）は自動で読み取り、元の楽譜と見比べて確認してから使う。サンプル 3 曲つき |
 | 録音 | ブラウザのマイク、または音声ファイル。小節の範囲、両手・右手・左手を選べる |
 | 採点 | 音の正確さ、リズム、メロディ、和音、流れ・テンポの 5 項目と、小節ごとの点。聞こえなかった音・余分な音も表示 |
 | 成長 | 曲の仕上がり具合、点数の推移、前回との比較、次の練習の提案 |
@@ -21,12 +21,38 @@ Python 3.11 以上が必要です。
 ```sh
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
+.venv/bin/homr --init        # 楽譜読み取りのモデルを取り込む（初回だけ）
 .venv/bin/uvicorn app.main:app --port 8000
 ```
 
 `http://localhost:8000` を開きます。データ（SQLite と録音）は `data/` に保存されます。場所は環境変数 `DATA_DIR` で変えられます。
 
 **スマートフォンで録音するには https が必要です**（ブラウザの決まりで、`localhost` 以外の http ではマイクが使えません）。https を終端するプロキシの後ろで動かすときは `SECURE_COOKIES=1` を設定してください。
+
+| 環境変数 | 意味 |
+|---|---|
+| `DATA_DIR` | データの保存先 |
+| `SIGNUP_CODE` | 設定すると、登録にこのコードが必要になる（試験公開用） |
+| `SECURE_COOKIES` | `1` で https 専用の Cookie にする |
+| `QUOTA_MB` | 生徒 1 人が使える容量。既定は 3000 |
+
+## 公開する
+
+`Dockerfile` と Fly.io 用の `fly.toml`（東京、保存領域つき、使わない間は自動停止）があります。楽譜の読み取りはメモリを 2GB 近く使うので、4GB の構成にしています。
+
+```sh
+fly launch --copy-config --no-deploy     # アプリ名を決める
+fly secrets set SIGNUP_CODE=好きな合言葉   # 先生にだけ伝える
+fly deploy --ha=false
+```
+
+データは SQLite なので、サーバーは必ず 1 台で動かしてください。
+
+## 楽譜の読み取り
+
+[homr](https://github.com/liebharc/homr)（AGPL-3.0、変更せずに別プロセスとして利用。モデルは CC BY-SA 4.0）を使っています。
+印刷楽譜を模した画像での一致率は、短い 3 曲で 100%、40 小節の曲で約 99% でした。ただし、これは合成した写真での結果で、本物の紙を撮った写真では未検証です。手書き、速さの表示、オクターブ記号は読めません。
+homr の作者は、学習に使ったデータの一部に「非商用の研究目的」の条件が及ぶ可能性に触れています。有料サービスにする前に確認してください（[LICENSE_FAQ](https://github.com/liebharc/homr/blob/main/LICENSE_FAQ.md)）。
 
 ## 採点のしくみ
 
@@ -52,6 +78,7 @@ python3 -m venv .venv
 | 場所 | 役割 |
 |---|---|
 | `app/score.py` | MusicXML の読み取り |
+| `app/omr.py` | 写真・PDF の楽譜の読み取り |
 | `app/analysis.py` | 録音の解析と採点 |
 | `app/growth.py` | 進み具合、成長、助言 |
 | `app/main.py` | アカウント、共有の権限、API |
@@ -59,8 +86,8 @@ python3 -m venv .venv
 
 楽譜の表示には [OpenSheetMusicDisplay](https://opensheetmusicdisplay.org/)（BSD-3-Clause）を同梱しています。
 
-## 公開する前に必要なこと
+## だれでも登録できるようにする前に必要なこと
 
-- https のサーバーと、`data/` の定期バックアップ
+- 保存領域の定期バックアップ
 - 子どもの録音を預かるための、プライバシーポリシーと保護者の同意
-- パスワードの再設定と、退会（アカウント削除）の画面。今はありません
+- 迷惑な登録への対策（メール確認など）。今は `SIGNUP_CODE` で登録者を絞る前提です

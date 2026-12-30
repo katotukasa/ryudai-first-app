@@ -60,6 +60,10 @@ class Score:
     def staves(self) -> list[int]:
         return sorted({n.staff for m in self.measures for ns in m.events.values() for n in ns})
 
+    def meta(self) -> dict:
+        return {"measures": len(self.measures), "staves": len(self.staves), "tempo": round(self.tempo),
+                "repeats": self.has_repeats, "numbers": [m.number for m in self.measures], "skip": []}
+
     def play_order(self, repeats: bool) -> list[int]:
         if not repeats or not self.has_repeats:
             # 繰り返さない場合は、最後の括弧だけを通る

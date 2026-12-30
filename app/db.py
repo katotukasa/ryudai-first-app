@@ -1,4 +1,5 @@
 """SQLite の保存先。DATA_DIR 以下にデータベースと録音・楽譜ファイルを置く。"""
+import json
 import os
 import sqlite3
 import uuid
@@ -8,7 +9,8 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(
   id INTEGER PRIMARY KEY, login TEXT NOT NULL UNIQUE COLLATE NOCASE, name TEXT NOT NULL,
   role TEXT NOT NULL CHECK(role IN ('student','teacher','parent')), pw TEXT NOT NULL,
-  managed_by INTEGER REFERENCES users(id));   -- 子どものアカウントを作った保護者
+  managed_by INTEGER REFERENCES users(id),   -- 子どものアカウントを作った保護者
+  recovery TEXT);                            -- パスワード再設定用コードのハッシュ
 CREATE TABLE IF NOT EXISTS sessions(
   token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   expires REAL NOT NULL);
@@ -22,8 +24,11 @@ CREATE TABLE IF NOT EXISTS invites(
 CREATE TABLE IF NOT EXISTS pieces(
   id INTEGER PRIMARY KEY, student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   title TEXT NOT NULL, composer TEXT NOT NULL DEFAULT '',
-  kind TEXT NOT NULL CHECK(kind IN ('xml','file')),   -- file = 写真・PDF（自動採点なし）
-  file TEXT NOT NULL, mime TEXT NOT NULL, meta TEXT NOT NULL, created TEXT NOT NULL);
+  kind TEXT NOT NULL CHECK(kind IN ('xml','file')),   -- file = まだ MusicXML がない（自動採点なし）
+  file TEXT NOT NULL, mime TEXT NOT NULL, meta TEXT NOT NULL, created TEXT NOT NULL,
+  sources TEXT NOT NULL DEFAULT '[]',        -- 元の写真・PDF のページ画像
+  status TEXT NOT NULL DEFAULT 'ready',      -- reading → review → ready、または failed
+  error TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS practices(
   id INTEGER PRIMARY KEY, student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   piece_id INTEGER REFERENCES pieces(id) ON DELETE CASCADE,
@@ -53,7 +58,30 @@ def init() -> None:
     con = connect()
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript(SCHEMA)
+    _upgrade(con)
+    con.commit()
     con.close()
+
+
+def _upgrade(con) -> None:
+    """以前の版のデータベースに、足りない列を足す。"""
+    def columns(table):
+        return {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}
+
+    if "recovery" not in columns("users"):
+        con.execute("ALTER TABLE users ADD COLUMN recovery TEXT")
+    if "sources" not in columns("pieces"):
+        con.execute("ALTER TABLE pieces ADD COLUMN sources TEXT NOT NULL DEFAULT '[]'")
+        con.execute("ALTER TABLE pieces ADD COLUMN status TEXT NOT NULL DEFAULT 'ready'")
+        con.execute("ALTER TABLE pieces ADD COLUMN error TEXT NOT NULL DEFAULT ''")
+        from . import omr
+        for r in con.execute("SELECT id,file FROM pieces WHERE kind='file'").fetchall():
+            try:
+                names = [save_file(p, ".jpg") for p in omr.pages(file_path(r["file"]).read_bytes())]
+                con.execute("UPDATE pieces SET sources=?,file='',status='failed',error=? WHERE id=?",
+                            (json.dumps(names), "まだ読み取っていない楽譜です。", r["id"]))
+            except (OSError, omr.ReadError):
+                pass
 
 
 def connect() -> sqlite3.Connection:

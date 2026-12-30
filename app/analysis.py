@@ -263,7 +263,9 @@ def _mean(v, default=None):
 
 
 def analyze(wav: bytes, score: Score, first: int = 0, last: int | None = None,
-            hand: str = "both", repeats: bool = False) -> dict:
+            hand: str = "both", repeats: bool = False,
+            skip: frozenset[int] = frozenset()) -> dict:
+    """skip は採点から外す小節（読み取り違いのある所など）。対応づけには使う。"""
     x = load_wav(wav)
     events = score.events(first, last, hand, repeats)
     base = {"duration": round(len(x) / SR, 1), "target_bpm": round(score.tempo)}
@@ -294,6 +296,8 @@ def analyze(wav: bytes, score: Score, first: int = 0, last: int | None = None,
     chords, melody = [], []
     for i in range(lo_ev, hi_ev + 1):
         ev = events[i]
+        if ev.measure in skip:
+            continue
         m = per.setdefault(ev.measure, {"hit": 0, "n": 0, "missed": [], "extra": [],
                                         "rh": [], "time": None})
         hits = present.get(i, {})
@@ -315,6 +319,9 @@ def analyze(wav: bytes, score: Score, first: int = 0, last: int | None = None,
             top = max((n for n in ev.notes if n.staff == top_staff), key=lambda n: n.midi)
             melody.append(hits.get(top.midi, False))
 
+    if not per:
+        return {**base, "ok": False, "reason": "弾いた所は、すべて採点から外した小節でした。"}
+    rhythm = {i: v for i, v in rhythm.items() if events[i].measure not in skip}
     n = sum(m["n"] for m in per.values())
     hit = sum(m["hit"] for m in per.values())
     extra = sum(len(m["extra"]) for m in per.values())

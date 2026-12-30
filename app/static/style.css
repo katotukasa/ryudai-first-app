@@ -93,14 +93,16 @@ details > form { margin-top: .5rem }
 .cal .future { visibility: hidden } .cal .today { box-shadow: 0 0 0 2px var(--ink) }
 
 /* 楽譜 */
-.score { position: relative; background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: .5rem; overflow: hidden; min-height: 9rem }
+.score { position: relative; background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 1.25rem .5rem .5rem; overflow: hidden; min-height: 9rem }
 .score .osmd { position: relative }
-.score img, .score iframe { width: 100%; border: 0; display: block } .score iframe { height: 75vh }
+.pages { padding: .5rem }
+.score img { width: 100%; display: block } .score img + img { border-top: 1px solid var(--line); margin-top: .5rem }
 .bar { position: absolute; border: 0; padding: 0; background: transparent; mix-blend-mode: multiply; cursor: pointer; border-radius: 3px }
 .bar.s1 { background: rgba(255, 217, 61, .5) } .bar.s2 { background: rgba(143, 176, 230, .3) } .bar.s3 { background: transparent }
 .bar:hover { box-shadow: inset 0 0 0 2px var(--blue-2) }
 .bar.now { box-shadow: inset 0 0 0 3px var(--blue) } .bar.sel { box-shadow: inset 0 0 0 3px var(--ink) }
 .bar.noted { border-bottom: 4px solid var(--red) }
+.bar.off { background: repeating-linear-gradient(135deg, rgba(85, 99, 127, .35) 0 3px, transparent 3px 9px) }
 .mark { position: absolute; pointer-events: none; color: var(--red); width: 22px; height: 22px }
 
 /* 採点 */
@@ -143,5 +145,12 @@ audio { width: 100% }
 table { width: 100%; border-collapse: collapse; font-size: .9rem } th { text-align: left; font-size: .82rem; color: var(--soft) }
 td, th { padding: .55rem .4rem; border-top: 1px solid var(--line); vertical-align: baseline } .wide { overflow-x: auto }
 .code { font: 700 2rem/1.3 var(--round); letter-spacing: .12em; user-select: all }
+footer { max-width: 1080px; margin: auto; padding: 0 1rem 2rem; font-size: .875rem }
+.cols.even { grid-template-columns: minmax(0, 1fr) }
+@media (min-width: 860px) { .cols.even { grid-template-columns: repeat(2, minmax(0, 1fr)) } }
+.busy { height: 6px; border-radius: 3px; background: var(--blue-3); overflow: hidden; margin: .75rem 0 }
+.busy i { display: block; width: 35%; height: 100%; background: var(--blue); border-radius: 3px; animation: slide 1.6s ease-in-out infinite alternate }
+@keyframes slide { to { transform: translateX(186%) } }
+@media (prefers-reduced-motion: reduce) { .busy i { animation: none; width: 100% } }
 #toast { position: fixed; left: 50%; bottom: 1.5rem; transform: translateX(-50%); background: var(--ink); color: #fff; padding: .7rem 1.2rem; border-radius: 6px; max-width: 90vw; z-index: 9 }
 #toast:empty { display: none }

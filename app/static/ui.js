@@ -38,6 +38,7 @@ export async function api(method, url, body) {
   return res.json();
 }
 export const get = (u) => api("GET", u);
+export const put = (u, b) => api("PUT", u, b);
 export const post = (u, b) => api("POST", u, b);
 export const del = (u) => api("DELETE", u);
 
