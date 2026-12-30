@@ -137,7 +137,7 @@ def _job(piece_id: int) -> None:
             con.execute("UPDATE pieces SET status='failed',error=? WHERE id=?",
                         ("楽譜の読み取り中に問題が起きました。もう一度お試しください。", piece_id))
         else:
-            name = db.save_file(xml, ".musicxml")
+            name = db.save_file(con, xml, ".musicxml")
             done = con.execute("UPDATE pieces SET kind='xml',status='review',error='',file=?,meta=? WHERE id=?",
                                (name, json.dumps(meta), piece_id)).rowcount
             if not done:  # 読み取り中に曲が消された

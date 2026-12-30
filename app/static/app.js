@@ -32,9 +32,9 @@ const strips = document.getElementById("news"), pageTitle = document.title;
 const badge = h("b", { hidden: true }), bell = h("a", { class: "bell", href: "#/news", "aria-label": "お知らせ" },
   s("svg", { viewBox: "0 0 24 24", width: 24, height: 24, "aria-hidden": "true", fill: "none", stroke: "currentColor", "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round" },
     s("path", { d: "M6 16V11a6 6 0 0 1 12 0v5l1.500 2h-15zM10 20.500a2.200 2.200 0 0 0 4 0" })), badge);
-let told = 0, active = Date.now(), asked = 0;
+let told = "", active = Date.now(), asked = 0;
 async function checkNews() {
-  if (!me) { strips.replaceChildren(); document.title = pageTitle; told = 0; return; }
+  if (!me) { strips.replaceChildren(); document.title = pageTitle; told = ""; return; }
   const mine = me;
   asked = Date.now();
   const n = await get("/news").catch(() => null);
@@ -45,9 +45,10 @@ async function checkNews() {
   document.title = (n.count ? `(${n.count}) ` : "") + pageTitle;
   const top = n.items[0];
   if (!top || location.hash === "#/news") strips.replaceChildren();
-  else if (top.id > told) strips.replaceChildren(h("div", { class: "in" }, h("p", {}, h("b", {}, `${who(top)}からコメントが届きました`), h("span", {}, [top.stamp && `「${stampName(top.stamp)}」のスタンプ`, top.body].filter(Boolean).join("　"))),
+  else if (top.created > told) strips.replaceChildren(h("div", { class: "in" }, h("p", {}, h("b", {}, top.kind === "take" ? `${top.student}さんの新しい録音が届きました` : `${who(top)}からコメントが届きました`),
+    h("span", {}, top.kind === "take" ? top.title || "練習の記録" : [top.stamp && `「${stampName(top.stamp)}」のスタンプ`, top.body].filter(Boolean).join("　"))),
     h("a", { class: "btn red", href: `#/t/${top.practice_id}` }, "見る"), h("button", { class: "link", type: "button", onclick: () => strips.replaceChildren() }, "閉じる")));
-  told = Math.max(told, top?.id || 0);
+  if (top?.created > told) told = top.created;
 }
 // 画面を見ている間だけ、1 分ごとに確かめる。10 分さわっていなければ休む
 for (const e of ["pointerdown", "keydown", "scroll"]) addEventListener(e, () => { const rest = Date.now() - active > 6e5; active = Date.now(); if (rest) checkNews(); }, { passive: true, capture: true });
@@ -60,16 +61,17 @@ async function newsPage(live) {
   if (!live()) return;
   main.replaceChildren(h("div", { class: "head" }, h("div", {}, h("a", { class: "back", href: "#/" }, "最初の画面に戻る"), h("h1", {}, "お知らせ")),
     n.count > 0 && h("button", { class: "btn", type: "button", onclick: act(async () => { await post("/news/read"); await checkNews(); route(); }) }, "すべて読んだことにする")),
-    h("div", { class: "stack" }, sheet(n.count ? `新しいコメント ${n.count} 件` : null, n.items.length ? h("ul", { class: "list" }, n.items.map((x) => h("li", {}, h("a", { class: "item", href: `#/t/${x.practice_id}` },
-      h("div", { class: "top" }, h("b", {}, who(x)), h("span", { class: "small soft" }, new Date(x.created).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }))),
-      h("div", { class: "small soft" }, [me.role !== "student" && `${x.student}さん`, x.title || "練習の記録", x.place].filter(Boolean).join("　")),
-      x.stamp && h("div", { class: "pressed" }, stamp(x.stamp, 40), stampName(x.stamp)), x.body && h("div", { class: "said" }, x.body))))) : h("p", { class: "empty" }, "新しいコメントはありません。")),
+    h("div", { class: "stack" }, sheet(n.count ? `新しいお知らせ ${n.count} 件` : null, n.items.length ? h("ul", { class: "list" }, n.items.map((x) => h("li", {}, h("a", { class: "item", href: `#/t/${x.practice_id}` },
+      h("div", { class: "top" }, h("b", {}, x.kind === "take" ? `${x.student}さんの録音` : who(x)), h("span", { class: "small soft" }, new Date(x.created).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }))),
+      h("div", { class: "small soft" }, (x.kind === "take" ? [x.title || "練習の記録", dur(x.seconds), x.total != null && `${x.total}点`] : [me.role !== "student" && `${x.student}さん`, x.title || "練習の記録", x.place]).filter(Boolean).join("　")),
+      x.stamp && h("div", { class: "pressed" }, stamp(x.stamp, 40), stampName(x.stamp)), x.body && h("div", { class: "said" }, x.body), x.memo && h("div", { class: "small" }, x.memo))))) : h("p", { class: "empty" }, "新しいお知らせはありません。")),
       mailSheet(() => route())));
 }
 
-// 通知先のメールアドレス。先生は対象外、子どものアカウントの分は保護者に届く
+// 通知先のメールアドレス。子どものアカウントの分は保護者に届く
 function mailSheet(done) {
-  if (!me.mail || me.role === "teacher") return "";
+  if (!me.mail) return "";
+  const what = me.role === "teacher" ? "担当の生徒の新しい録音" : "先生のコメント";
   if (me.managed) return sheet("メールでの通知", h("p", {}, me.parent_mail ? "先生のコメントは、保護者のメールアドレスに届きます。" : "先生のコメントは、保護者のメールアドレスに届きます。まだアドレスが登録されていないので、保護者の画面で登録してもらってください。"));
   const again = async () => { me = await get("/me"); done(); };
   const off = (label) => h("button", { class: "link", type: "button", onclick: act(async () => { await del("/me/email"); toast("通知先を外しました。"); await again(); }) }, label);
@@ -80,9 +82,9 @@ function mailSheet(done) {
   if (me.email_new) return sheet("メールでの通知", form({}, async (f) => { await post("/me/email/verify", { code: f.get("code") }); toast("メールで通知します。"); await again(); },
     h("p", {}, `${me.email_new} に送った 6 けたの確認コードを${me.email_new_parent ? "保護者に聞いて、" : ""}入力してください。届かないときは、迷惑メールも確かめてください。`),
     field("確認コード", input("code", { required: true, inputmode: "numeric", autocomplete: "one-time-code", maxlength: 7 })), submit("確認する")), h("p", {}, off("やめる")));
-  if (me.email) return sheet("メールでの通知", h("p", {}, `先生のコメントを ${me.email}${me.email_parent ? "（保護者）" : ""} に送ります。`), h("p", { class: "small soft" }, "書かれてから 2 分ほど待って、まとめて送ります。先にアプリで読んだものは送りません。"),
+  if (me.email) return sheet("メールでの通知", h("p", {}, `${what}を ${me.email}${me.email_parent ? "（保護者）" : ""} に送ります。`), h("p", { class: "small soft" }, me.role === "teacher" ? "30 分ごとに 1 通にまとめて送ります。先にアプリで開いたものは送りません。" : "書かれてから 2 分ほど待って、まとめて送ります。先にアプリで読んだものは送りません。"),
     h("details", {}, h("summary", {}, "アドレスを変える"), ask()), h("p", {}, off("メールでの通知を止める")));
-  return sheet("メールでの通知", h("p", {}, "先生のコメントが届いたら、メールでもお知らせします。"), me.parent_mail && h("p", {}, "保護者のアドレスには、もう届くようになっています。自分でも受け取りたいときだけ登録してください。"), ask());
+  return sheet("メールでの通知", h("p", {}, `${what}が届いたら、メールでもお知らせします。`), me.parent_mail && h("p", {}, "保護者のアドレスには、もう届くようになっています。自分でも受け取りたいときだけ登録してください。"), ask());
 }
 
 // 再設定コードは一度しか見せられないので、控えたことを確かめてから進む
@@ -491,7 +493,7 @@ function aboutPage() {
   main.replaceChildren(h("div", { class: "head" }, h("h1", {}, "このアプリについて")), h("div", { class: "stack" },
     sheet("録音と楽譜の扱い", h("ul", { class: "tips" }, ["録音、楽譜、記録を見られるのは、本人と、共有した先生・保護者、入っているクラスの担当の先生だけです。同じクラスの生徒どうしは見えません。サーバーの管理者は、保守のために技術的には見ることができます。",
       "楽譜の写真に含まれる撮影場所などの情報は、保存する前に取り除きます。", "曲や練習を削除すると、録音と楽譜のファイルも消えます。アカウントを削除すると、その人の記録がすべて消えます。障害に備えたバックアップがある場合は、7 日以内にそこからも消えます。",
-      "通知用のメールアドレスは任意です。先生のコメントを知らせるためだけに使い、アドレスを外すとすぐに消えます。", "ログインを保つための Cookie だけを使います。広告や行動の追跡はありません。"].map((t) => h("li", {}, t)))),
+      "通知用のメールアドレスは任意です。先生のコメントか、担当の生徒の録音を知らせるためだけに使い、アドレスを外すとすぐに消えます。", "ログインを保つための Cookie だけを使います。広告や行動の追跡はありません。"].map((t) => h("li", {}, t)))),
     sheet("使っているソフトウェア", h("ul", { class: "tips" },
       h("li", {}, "楽譜の読み取り: Uses homr (", link("https://github.com/liebharc/homr", "https://github.com/liebharc/homr"), "), licensed under AGPL-3.0"),
       h("li", {}, "読み取りの学習済みモデル: homr model weights by the homr contributors, ", link("CC BY-SA 4.0", "https://creativecommons.org/licenses/by-sa/4.0/")),

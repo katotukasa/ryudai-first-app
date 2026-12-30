@@ -2,12 +2,16 @@
 import json
 import os
 import sqlite3
+import time
 import uuid
 from pathlib import Path
 
 from . import remote
 
+CACHE = int(os.environ.get("CACHE_MB", "2000")) * 1024 * 1024  # 手元に置く写しの量
+
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS files(name TEXT PRIMARY KEY, size INTEGER NOT NULL) WITHOUT ROWID;  -- 録音と楽譜のファイル
 CREATE TABLE IF NOT EXISTS users(
   id INTEGER PRIMARY KEY, login TEXT NOT NULL UNIQUE COLLATE NOCASE, name TEXT NOT NULL,
   role TEXT NOT NULL CHECK(role IN ('student','teacher','parent')), pw TEXT NOT NULL,
@@ -82,6 +86,13 @@ CREATE TABLE IF NOT EXISTS outbox(           -- 送信待ちのメール（app/n
   practice_id INTEGER NOT NULL REFERENCES practices(id) ON DELETE CASCADE,
   since INTEGER NOT NULL, due REAL NOT NULL, tries INTEGER NOT NULL DEFAULT 0, origin TEXT NOT NULL,
   PRIMARY KEY(user_id, practice_id));
+CREATE TABLE IF NOT EXISTS arrivals(         -- 先生がまだ開いていない、新しい録音
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  practice_id INTEGER NOT NULL REFERENCES practices(id) ON DELETE CASCADE,
+  due REAL, tries INTEGER NOT NULL DEFAULT 0, origin TEXT NOT NULL,   -- due はメールの時刻。送らない・送り終えたなら空
+  PRIMARY KEY(user_id, practice_id));
+CREATE INDEX IF NOT EXISTS arrivals_by_practice ON arrivals(practice_id);
+CREATE INDEX IF NOT EXISTS outbox_by_practice ON outbox(practice_id);
 CREATE INDEX IF NOT EXISTS class_students_by_student ON class_students(student_id);
 -- 生徒の記録を見られる人: 直接つながった人と、生徒が入っているクラスの担当の先生
 CREATE VIEW IF NOT EXISTS viewers AS
@@ -102,6 +113,7 @@ def init() -> None:
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript(SCHEMA)
     _upgrade(con)
+    _sync_sizes(con)
     con.commit()
     con.close()
 
@@ -129,7 +141,7 @@ def _upgrade(con) -> None:
         from . import omr
         for r in con.execute("SELECT id,file FROM pieces WHERE kind='file'").fetchall():
             try:
-                names = [save_file(p, ".jpg") for p in omr.pages(file_path(r["file"]).read_bytes())]
+                names = [save_file(con, p, ".jpg") for p in omr.pages(file_path(r["file"]).read_bytes())]
                 con.execute("UPDATE pieces SET sources=?,file='',status='failed',error=? WHERE id=?",
                             (json.dumps(names), "まだ読み取っていない楽譜です。", r["id"]))
             except (OSError, omr.ReadError):
@@ -154,25 +166,74 @@ def connect() -> sqlite3.Connection:
     return con
 
 
-def save_file(data: bytes, suffix: str) -> str:
+def save_file(con, data: bytes, suffix: str) -> str:
     name = uuid.uuid4().hex + suffix
-    (data_dir() / "files" / name).write_bytes(data)
+    path = data_dir() / "files" / name
+    path.write_bytes(data)
     if remote.on():
-        remote.put_file(name, data)
+        try:
+            remote.put_file(name, data)
+        except OSError:
+            path.unlink(missing_ok=True)
+            raise
+        _trim()
+    con.execute("INSERT INTO files(name,size) VALUES(?,?)", (name, len(data)))
     return name
 
 
 def file_path(name: str) -> Path:
     """手元のファイルの場所。なければ保存領域から取り寄せる。"""
     path = data_dir() / "files" / name
-    if remote.on() and name and not path.exists():
-        remote.get_file(name, path)
+    if remote.on() and name:
+        try:
+            os.utime(path)  # 使った順を覚えておく（_trim）
+        except FileNotFoundError:
+            remote.get_file(name, path)
+            _trim()
     return path
 
 
-def file_size(name: str) -> int:
-    path = data_dir() / "files" / name
-    return remote.sizes.get(name, 0) if remote.on() else path.stat().st_size if path.exists() else 0
+def _trim() -> None:
+    """手元の写しが増えすぎたら、長く使っていないものから消す。正本は保存領域にある。"""
+    found = []
+    for e in os.scandir(data_dir() / "files"):
+        try:
+            st = e.stat()
+        except FileNotFoundError:
+            continue
+        found.append((st.st_mtime, st.st_size, e.path))
+    total = sum(f[1] for f in found)
+    if total <= CACHE:
+        return
+    for used, size, path in sorted(found):
+        if total <= CACHE * .8 or used > time.time() - 60:  # いま使っているかもしれないものは残す
+            return
+        Path(path).unlink(missing_ok=True)
+        total -= size
+
+
+def used_bytes(con, student_id: int) -> int:
+    return con.execute(f"SELECT COALESCE(SUM(size),0) n FROM files WHERE name IN ({_names('WHERE student_id=:s')})",
+                       {"s": student_id}).fetchone()["n"]
+
+
+def _names(where: str = "") -> str:
+    return (f"SELECT audio name FROM practices {where} UNION SELECT file FROM pieces {where} "
+            f"UNION SELECT j.value FROM (SELECT sources FROM pieces {where}) p, json_each(p.sources) j")
+
+
+def _sync_sizes(con) -> None:
+    """大きさをまだ控えていないファイルがあるときだけ、一覧を取り寄せて控える。消した曲や練習の控えは片付ける。"""
+    lost = [r["name"] for r in con.execute(
+        f"SELECT name FROM ({_names()}) WHERE name<>'' AND name NOT IN (SELECT name FROM files)")]
+    if lost:
+        def local(name):
+            path = data_dir() / "files" / name
+            return path.stat().st_size if path.exists() else 0
+        known = remote.sizes() if remote.on() else {}
+        con.executemany("INSERT INTO files(name,size) VALUES(?,?)",
+                        [(n, known.get(n, 0) if remote.on() else local(n)) for n in lost])
+    con.execute(f"DELETE FROM files WHERE name NOT IN (SELECT name FROM ({_names()}) WHERE name IS NOT NULL)")
 
 
 def drop_files(names) -> None:

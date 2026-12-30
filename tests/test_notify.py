@@ -114,7 +114,7 @@ def test_news(lesson):
     for c in (mama, child):
         n = ok(c.get("/api/news"))
         assert n["count"] == 1 and [n["items"][0][k] for k in ("name", "place", "body")] == ["sensei", "3小節", "ゆっくり"]
-    assert ok(sensei.get("/api/news"))["count"] == 0
+    assert [x["kind"] for x in ok(sensei.get("/api/news"))["items"]] == ["take"]  # 自分のコメントは出ない
     ok(child.get(f"/api/practices/{take}"))
     assert ok(child.get("/api/news"))["count"] == 0 and ok(mama.get("/api/news"))["count"] == 1
     ok(mama.post("/api/news/read"))
@@ -200,3 +200,55 @@ def test_stamps(lesson, box):
     from pathlib import Path
     js = Path("app/static/stamps.js").read_text()
     assert all(f'  {k}: ["{v}"' in js for k, v in notify.STAMPS.items())
+
+
+def test_teacher_hears_about_new_recordings(lesson, make, box, wav):  # noqa: F811
+    mama, sensei, child, take, kid = lesson
+    news = lambda c: ok(c.get("/api/news"))  # noqa: E731
+    assert news(sensei)["count"] == 1  # lesson の録音
+    register(sensei, box, "sensei@example.com")
+    pid = db.connect().execute("SELECT piece_id FROM practices").fetchone()[0]
+    a, b = (ok(record(c, pid, wav))["id"] for c in (child, mama))
+    ok(mama.post(f"/api/students/{kid}/log", json={"day": TODAY, "minutes": 5}))  # 録音のない記録は知らせない
+    n = news(sensei)
+    assert n["count"] == 3 and [(x["practice_id"], x["kind"], x["student"]) for x in n["items"]][0] == (b, "take", "さくら")
+    assert news(mama)["count"] == news(child)["count"] == 0
+    later()
+    assert box == []  # まとめるために待つ
+    ok(sensei.get(f"/api/practices/{b}"))  # 先に開いたものは送らない
+    now = time.time() + notify.GATHER + 1
+    notify.run_due(now)
+    notify.run_due(now)
+    assert len(box) == 1 and box[0][0] == "sensei@example.com" and "さくらさんの新しい録音" in box[0][1]
+    assert f"/#/t/{a}\n" in box[0][2] and f"/#/t/{b}\n" not in box[0][2] and f"/#/t/{take}\n" not in box[0][2]
+    assert news(sensei)["count"] == 2
+    ok(sensei.post("/api/news/read"))
+    assert news(sensei)["count"] == 0
+    # 担当を外れたら、見せも送りもしない
+    ok(record(child, pid, wav))
+    con = db.connect()
+    con.execute("DELETE FROM links WHERE kind='teacher'")
+    con.commit()
+    assert news(sensei)["count"] == 0
+    notify.run_due(now + 9999)
+    assert len(box) == 1
+    ok(record(child, pid, wav))
+    assert con.execute("SELECT COUNT(*) FROM arrivals").fetchone()[0] == 1
+    con.close()
+
+
+def test_failed_digest_is_retried_then_dropped(lesson, box, wav, monkeypatch):  # noqa: F811
+    _, sensei, child, take, _ = lesson
+    register(sensei, box, "sensei@example.com")
+    ok(record(child, db.connect().execute("SELECT piece_id FROM practices").fetchone()[0], wav))
+    tries = []
+
+    def fail(*m):
+        tries.append(m)
+        raise OSError("x")
+    monkeypatch.setattr(notify, "send", fail)
+    now = time.time() + notify.GATHER + 1
+    for _ in range(10):
+        notify.run_due(now)
+        now += 100000
+    assert len(tries) == notify.TRIES

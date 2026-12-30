@@ -66,7 +66,7 @@ def test_everything_survives_a_new_disk(store, tmp_path, monkeypatch, make):
     c = TestClient(main.app, cookies=s.cookies)
     assert c.get("/api/me").json()["login"] == "stu1"
     used = db.connect().execute("SELECT file FROM pieces").fetchone()["file"]
-    assert db.file_size(used) == len(before)
+    assert db.used_bytes(db.connect(), s.uid) == len(before) and used
     assert c.get(f"/api/pieces/{pid}/score").content == before
     assert c.delete(f"/api/pieces/{pid}").status_code == 200
     assert set(store) == {"/db"}
@@ -101,3 +101,41 @@ def test_unsent_changes_go_out_at_shutdown(store, monkeypatch, make):
     assert store["/db"] == old
     remote.flush(db.data_dir() / "app.db")
     assert store["/db"] != old
+
+
+def test_starts_without_listing_every_file(store, tmp_path, monkeypatch, make):
+    s = make("stu1")
+    pid = s.post(f"/api/students/{s.uid}/pieces", data={"sample": "ode"}).json()["id"]
+    size = db.used_bytes(db.connect(), s.uid)
+    lists, real = [], remote.sizes
+    monkeypatch.setattr(remote, "sizes", lambda: lists.append(1) or real())
+    new_disk(monkeypatch, tmp_path / "b")
+    assert lists == [] and db.used_bytes(db.connect(), s.uid) == size > 0
+    # 大きさを控えていない、以前の版のデータベース
+    con = db.connect()
+    con.execute("DELETE FROM files")
+    con.commit()
+    new_disk(monkeypatch, tmp_path / "c")
+    new_disk(monkeypatch, tmp_path / "d")
+    assert lists == [1] and db.used_bytes(db.connect(), s.uid) == size
+    # 消した曲の控えは、次に起動したときに片付く
+    s = TestClient(main.app, cookies=s.cookies)
+    assert s.delete(f"/api/pieces/{pid}").status_code == 200
+    new_disk(monkeypatch, tmp_path / "e")
+    assert db.connect().execute("SELECT COUNT(*) FROM files").fetchone()[0] == 0
+
+
+def test_local_copies_do_not_pile_up(store, monkeypatch, make):
+    make("stu1")
+    monkeypatch.setattr(db, "CACHE", 1000)
+    con, folder = db.connect(), db.data_dir() / "files"
+    names = []
+    for i in range(6):
+        names.append(db.save_file(con, bytes([i]) * 300, ".wav"))
+        main.os.utime(folder / names[-1], (i, i)) if (folder / names[-1]).exists() else None
+        if i == 2:
+            db.file_path(names[0])  # 使ったばかりのものは残る
+    here = {p.name for p in folder.iterdir()}
+    assert names[0] in here and names[1] not in here and sum(p.stat().st_size for p in folder.iterdir()) <= 1000
+    assert all(db.file_path(n).read_bytes() == bytes([i]) * 300 for i, n in enumerate(names))  # 取り寄せ直せる
+    con.close()

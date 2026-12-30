@@ -23,7 +23,6 @@ _lock = threading.Lock()
 _count = threading.Lock()
 _wanted = _pushed = 0
 _etag = ""                    # 保存領域にあるデータベースの版。空ならまだない
-sizes: dict[str, int] = {}    # 保存領域にあるファイルと大きさ
 
 
 class Conflict(RuntimeError):
@@ -61,15 +60,18 @@ def restore(target: Path) -> None:
     """起動時に、保存領域のデータベースを手元に置く。読めないときは空のまま始めず、起動を止める。"""
     global _etag, _wanted, _pushed
     _wanted = _pushed = 0
-    sizes.clear()
-    sizes.update(json.loads(_call("GET", "/files")[1]))
     status, body, _etag = _call("GET", "/db")
-    if status == 404 and sizes:
+    if status == 404 and sizes():
         raise RuntimeError("録音はあるのにデータベースがありません。バックアップから戻してください。")
     for end in ("", "-wal", "-shm"):
         Path(f"{target}{end}").unlink(missing_ok=True)
     if status != 404:
         target.write_bytes(gzip.decompress(body))
+
+
+def sizes() -> dict[str, int]:
+    """保存領域にあるファイルと大きさ。件数が多いと時間がかかるので、ふだんは db の files 表を使う。"""
+    return json.loads(_call("GET", "/files")[1])
 
 
 def push(source: Path) -> None:
@@ -122,7 +124,6 @@ def _send(source: Path) -> None:
 def put_file(name: str, data: bytes) -> None:
     if _call("PUT", f"/files/{name}", data)[0] != 200:
         raise OSError("ファイルを保存できませんでした。")
-    sizes[name] = len(data)
 
 
 def get_file(name: str, target: Path) -> None:
@@ -136,6 +137,5 @@ def get_file(name: str, target: Path) -> None:
 def drop_file(name: str) -> None:
     try:
         _call("DELETE", f"/files/{name}")
-        sizes.pop(name, None)
     except OSError as e:
         print(e, file=sys.stderr, flush=True)

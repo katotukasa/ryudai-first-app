@@ -1,6 +1,7 @@
 """ピアノ練習アプリの Web サーバー。"""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -471,6 +472,7 @@ def verify_email(body: EmailCode, user: User, con: DB):
 def drop_email(user: User, con: DB):
     con.execute("UPDATE users SET email=NULL,email_parent=0,email_new=NULL,email_code=NULL,email_expires=NULL WHERE id=?", (user["id"],))
     con.execute("DELETE FROM outbox WHERE user_id=?", (user["id"],))
+    con.execute("UPDATE arrivals SET due=NULL WHERE user_id=?", (user["id"],))
     return {"ok": True}
 
 
@@ -478,6 +480,11 @@ def drop_email(user: User, con: DB):
 NEWS = ("FROM comments c JOIN practices p ON p.id=c.practice_id WHERE c.user_id<>:me AND (p.student_id=:me OR p.student_id IN "
         "(SELECT student_id FROM viewers WHERE viewer_id=:me)) AND c.id>COALESCE((SELECT comment_id FROM seen "
         "WHERE user_id=:me AND practice_id=p.id),0)")
+
+
+# 先生がまだ開いていない、担当の生徒の新しい録音
+ARRIVED = ("FROM arrivals a JOIN practices p ON p.id=a.practice_id WHERE a.user_id=:me AND EXISTS"
+           "(SELECT 1 FROM viewers v WHERE v.student_id=p.student_id AND v.viewer_id=:me)")
 
 
 @app.get("/api/news")
@@ -489,13 +496,22 @@ def news(user: User, con: DB):
                          "LEFT JOIN pieces pc ON pc.id=x.piece_id ORDER BY x.id DESC", {"me": user["id"]}):
         items.append({**{k: r[k] for k in ("id", "practice_id", "name", "role", "student", "title", "created", "stamp")}, "body": r["body"][:200],
                       "place": notify.place(r, r["meta"])})
-    return {"count": con.execute(f"SELECT COUNT(*) n {NEWS}", {"me": user["id"]}).fetchone()["n"], "items": items}
+        items[-1]["kind"] = "comment"
+    for r in con.execute("SELECT x.*,s.name student,s.name,pc.title FROM (SELECT p.id practice_id,p.student_id,p.piece_id,p.created,p.seconds,"
+                         f"p.memo,json_extract(p.result,'$.scores.total') total {ARRIVED} ORDER BY p.id DESC LIMIT 50) x "
+                         "JOIN users s ON s.id=x.student_id LEFT JOIN pieces pc ON pc.id=x.piece_id", {"me": user["id"]}):
+        items.append({**{k: r[k] for k in ("practice_id", "student", "title", "created", "seconds", "total")},
+                      "memo": r["memo"][:200], "kind": "take"})
+    items.sort(key=lambda x: x["created"], reverse=True)
+    return {"count": sum(con.execute(f"SELECT COUNT(*) n {q}", {"me": user["id"]}).fetchone()["n"] for q in (NEWS, ARRIVED)),
+            "items": items[:50]}
 
 
 @app.post("/api/news/read")
 def read_news(user: User, con: DB):
     con.execute(f"INSERT INTO seen SELECT :me,p.id,MAX(c.id) {NEWS} GROUP BY p.id "
                 "ON CONFLICT DO UPDATE SET comment_id=excluded.comment_id", {"me": user["id"]})
+    con.execute("DELETE FROM arrivals WHERE user_id=?", (user["id"],))
     return {"ok": True}
 
 
@@ -954,8 +970,7 @@ def student_files(con, student_id: int) -> list[str]:
 
 
 def check_quota(con, student_id: int) -> None:
-    used = sum(db.file_size(n) for n in student_files(con, student_id) if n)
-    if used > QUOTA:
+    if db.used_bytes(con, student_id) > QUOTA:
         raise HTTPException(413, "保存できる容量がいっぱいです。使わない録音や曲を削除してください。")
 
 
@@ -1016,14 +1031,14 @@ def add_piece(student_id: int, user: User, con: DB, title: Annotated[str, Form(m
         pid = insert(title or stem, "", "file", "", {"measures": 0, "staves": 0})
         start_reading(con, pid, student_id)
         con.execute("UPDATE pieces SET sources=? WHERE id=?",
-                    (json.dumps([db.save_file(d, ".jpg") for d in images]), pid))
+                    (json.dumps([db.save_file(con, d, ".jpg") for d in images]), pid))
         con.commit()
         omr.enqueue(pid)
         return {"id": pid}
     if len(datas) > 1:
         raise HTTPException(422, "まとめて選べるのは写真と PDF だけです。MusicXML は 1 つずつ追加してください。")
     xml, s = load_score(datas[0])
-    return {"id": insert(title or s.title or stem, s.composer, "xml", db.save_file(xml, ".musicxml"), s.meta())}
+    return {"id": insert(title or s.title or stem, s.composer, "xml", db.save_file(con, xml, ".musicxml"), s.meta())}
 
 
 @app.get("/api/pieces/{piece_id}")
@@ -1111,7 +1126,7 @@ def replace_score(piece_id: int, user: User, con: DB, file: Annotated[UploadFile
         if old["measures"] == meta["measures"]:
             meta["skip"] = old.get("skip", [])
     con.execute("UPDATE pieces SET kind='xml',status=?,error='',file=?,meta=? WHERE id=?",
-                (status, db.save_file(xml, ".musicxml"), json.dumps(meta), piece_id))
+                (status, db.save_file(con, xml, ".musicxml"), json.dumps(meta), piece_id))
     con.commit()
     db.drop_files([p["file"]])
     return {"ok": True}
@@ -1131,11 +1146,22 @@ def delete_piece(piece_id: int, user: User, con: DB):
 
 # ---------- 練習 ----------
 
-_grading = threading.Semaphore(2)  # 採点は重いので同時に 2 件まで
+def origin(request: Request) -> str:
+    """通知のメールに書く、アプリの場所。この見出しは Worker が必ず付け直す。"""
+    return request.headers.get("x-app-origin") or str(request.base_url).rstrip("/")
 
 
-@app.post("/api/pieces/{piece_id}/practices")
-def add_practice(piece_id: int, user: User, con: DB, day: Annotated[str, Form()],
+_grading = asyncio.Semaphore(2)  # 採点は重いので同時に 2 件まで
+
+
+async def grading_turn():
+    """順番を待つ。待つ間は処理の枠を使わないので、ほかの人の画面は止まらない。"""
+    async with _grading:
+        yield
+
+
+@app.post("/api/pieces/{piece_id}/practices", dependencies=[Depends(grading_turn, scope="function")])
+def add_practice(piece_id: int, request: Request, user: User, con: DB, day: Annotated[str, Form()],
                  audio: Annotated[UploadFile, File()], first: Annotated[int, Form()] = 0,
                  last: Annotated[int | None, Form()] = None,
                  hand: Annotated[Literal["both", "right", "left"], Form()] = "both",
@@ -1157,20 +1183,20 @@ def add_practice(piece_id: int, user: User, con: DB, day: Annotated[str, Form()]
         if p["kind"] == "xml":
             s = sc.parse(db.file_path(p["file"]).read_bytes())
             s.tempo = meta["tempo"]
-            with _grading:
-                result = analysis.analyze(data, s, first, last, hand, repeats, frozenset(meta.get("skip", ())))
+            result = analysis.analyze(data, s, first, last, hand, repeats, frozenset(meta.get("skip", ())))
             seconds = result["duration"]
         else:
             result, seconds = None, len(analysis.load_wav(data)) / analysis.SR
             first = last = None
     except analysis.AudioError as e:
         raise HTTPException(422, str(e)) from None
-    name = db.save_file(data, ".wav")
+    name = db.save_file(con, data, ".wav")
     pid = con.execute(
         "INSERT INTO practices(student_id,piece_id,day,created,seconds,hand,first,last,repeats,audio,memo,result)"
         " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
         (p["student_id"], piece_id, day, now_iso(), seconds, hand, first, last, repeats, name, memo.strip(),
          json.dumps(result, ensure_ascii=False) if result else None)).lastrowid
+    notify.arrived(con, pid, p["student_id"], user["id"], origin(request))
     return {"id": pid}
 
 
@@ -1189,8 +1215,10 @@ def practice(practice_id: int, user: User, con: DB):
         "JOIN users u ON u.id=c.user_id WHERE practice_id=:p ORDER BY c.id",
         {"me": user["id"], "p": practice_id})]
     if comments:
-        con.execute("INSERT INTO seen VALUES(?,?,?) ON CONFLICT DO UPDATE SET comment_id=excluded.comment_id",
+        con.execute("INSERT INTO seen VALUES(?,?,?) ON CONFLICT DO UPDATE SET comment_id=excluded.comment_id "
+                    "WHERE excluded.comment_id>comment_id",  # 変わらないときは書かない（保存が走るため）
                     (user["id"], practice_id, comments[-1]["id"]))
+    con.execute("DELETE FROM arrivals WHERE user_id=? AND practice_id=?", (user["id"], practice_id))
     return {**{k: take[k] for k in ("id", "student_id", "day", "seconds", "hand", "first", "last",
                                     "memo", "result")},
             "audio": bool(take["audio"]), "relation": rel, "compare": comp, "advice": tips,
@@ -1258,8 +1286,7 @@ def comment(practice_id: int, body: CommentBody, request: Request, user: User, c
         raise HTTPException(422, "録音の区間を確認してください。")
     cid = con.execute("INSERT INTO comments(practice_id,user_id,measure,last,t0,t1,stamp,body,created) VALUES(?,?,?,?,?,?,?,?,?)",
                       (practice_id, user["id"], body.measure, body.last, body.t0, body.t1, body.stamp, body.body, now_iso())).lastrowid
-    # この見出しは Worker が必ず付け直す
-    notify.queue(con, practice_id, user, cid, request.headers.get("x-app-origin") or str(request.base_url).rstrip("/"))
+    notify.queue(con, practice_id, user, cid, origin(request))
     return {"ok": True}
 
 
