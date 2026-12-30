@@ -654,8 +654,9 @@ def edit_piece(piece_id: int, body: PieceBody, user: User, con: DB):
 
 
 @app.post("/api/pieces/{piece_id}/score")
-def replace_score(piece_id: int, user: User, con: DB, file: Annotated[UploadFile, File()]):
-    """楽譜ソフトで直した MusicXML に差し替える。"""
+def replace_score(piece_id: int, user: User, con: DB, file: Annotated[UploadFile, File()],
+                  keep: Annotated[bool, Form()] = False):
+    """直した MusicXML に差し替える。keep なら、曲の設定（速さ、採点から外す小節、状態）をそのまま使う。"""
     p, _ = piece_of(con, user, piece_id)
     if p["status"] == "reading":
         raise HTTPException(409, "読み取り中です。終わってから差し替えてください。")
@@ -664,8 +665,14 @@ def replace_score(piece_id: int, user: User, con: DB, file: Annotated[UploadFile
     graded = con.execute("SELECT 1 FROM practices WHERE piece_id=? AND result IS NOT NULL", (piece_id,)).fetchone()
     if graded and old["measures"] != meta["measures"]:
         raise HTTPException(409, "小節の数が変わるため、これまでの採点と合わなくなります。新しい曲として追加してください。")
-    con.execute("UPDATE pieces SET kind='xml',status='review',error='',file=?,meta=? WHERE id=?",
-                (db.save_file(xml, ".musicxml"), json.dumps(meta), piece_id))
+    status = "review"
+    if keep and p["kind"] == "xml":
+        status = p["status"]
+        meta["tempo"] = old["tempo"]
+        if old["measures"] == meta["measures"]:
+            meta["skip"] = old.get("skip", [])
+    con.execute("UPDATE pieces SET kind='xml',status=?,error='',file=?,meta=? WHERE id=?",
+                (status, db.save_file(xml, ".musicxml"), json.dumps(meta), piece_id))
     con.commit()
     db.drop_files([p["file"]])
     return {"ok": True}

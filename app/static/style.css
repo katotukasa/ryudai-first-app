@@ -164,3 +164,37 @@ footer { max-width: 1080px; margin: auto; padding: 0 1rem 2rem; font-size: .875r
 @media (prefers-reduced-motion: reduce) { .busy i { animation: none; width: 100% } }
 #toast { position: fixed; left: 50%; bottom: 1.5rem; transform: translateX(-50%); background: var(--ink); color: #fff; padding: .7rem 1.3rem; border-radius: 999px; max-width: 90vw; z-index: 9 }
 #toast:empty { display: none }
+
+/* 楽譜の編集 */
+main:has(.deck) { padding-bottom: 21rem }
+.ends { scroll-margin-top: 1rem }
+.score.editing { cursor: pointer; padding: 1.25rem .5rem 1.5rem; touch-action: manipulation }
+.ring { position: absolute; pointer-events: none; border: 3px solid var(--blue); border-radius: 10px; background: rgba(143, 176, 230, .22) }
+.ring i { position: absolute; left: 0; right: 0; background: var(--marker); mix-blend-mode: multiply; border-radius: 6px }
+.glow { position: absolute; pointer-events: none; background: rgba(255, 227, 110, .4); border-radius: 8px }
+.on-paper { position: relative }
+.deck { position: fixed; inset: auto 0 0; background: var(--sheet); border-top: 2px solid var(--line); z-index: 3; padding-bottom: env(safe-area-inset-bottom) }
+.deck .in { max-width: 1080px; margin: auto; padding: .5rem .75rem .6rem }
+.tools { display: flex; gap: .4rem; align-items: center; overflow-x: auto; padding: .25rem; scrollbar-width: thin }
+.tools .now { flex: 1 1 9rem; min-width: 8rem; font-size: .9rem; line-height: 1.35; font-weight: 700 }
+.tool { flex: none; min-width: 44px; height: 44px; padding: 0 .7rem; display: inline-flex; align-items: center; justify-content: center; border: 2px solid var(--line); border-radius: 14px; background: var(--sheet); color: var(--ink); font: 700 .875rem var(--round); cursor: pointer; white-space: nowrap }
+.tool:hover { background: var(--blue-3) }
+.tool[aria-pressed="true"] { background: var(--blue); border-color: var(--blue); color: #fff }
+.tool:disabled { opacity: .4; cursor: default }
+.piano { position: relative; display: flex; overflow-x: auto; margin-top: .35rem; height: 104px; padding-bottom: 4px; scrollbar-width: thin; touch-action: pan-x }
+.piano button { flex: none; padding: 0; cursor: pointer; border: 1px solid #a9b6cc; border-radius: 0 0 8px 8px }
+.piano .white { width: 40px; height: 100%; background: #fff; color: var(--soft); display: flex; align-items: end; justify-content: center }
+.piano .black { width: 28px; height: 60%; margin: 0 -14px; background: var(--ink); z-index: 1 }
+.piano .on { background: var(--blue-2) } .piano .black.on { background: var(--blue) }
+.piano small { font-size: .7rem }
+body:has(.deck) #toast { bottom: auto; top: 1rem }
+@media (max-height: 560px) { .piano { height: 72px } main:has(.deck) { padding-bottom: 15rem } }
+#print { position: absolute; left: -9999px; top: 0; width: 794px; background: #fff }
+@page { size: A4; margin: 0 }
+@media print {
+  body:has(#print) { background: #fff }
+  body:has(#print) > :not(#print) { display: none !important }
+  #print { position: static; width: 210mm }
+  #print svg { display: block; width: 210mm; height: auto; max-height: 297mm; break-after: page; break-inside: avoid }
+  #print > :last-child svg { break-after: auto }
+}

@@ -1,13 +1,12 @@
-import { h, get, post, put, del, form, field, radios, toast, today, day, dur, clock, signed, legend, strip, hanamaru, circle, HAND, SKILLS } from "./ui.js";
+import { h, get, post, put, del, form, field, radios, toast, today, day, dur, clock, signed, legend, strip, hanamaru, circle, submit, input, HAND, SKILLS } from "./ui.js";
 import { lineChart, calendar } from "./charts.js";
+import { editPage, download, printScore, clearDrafts } from "./edit.js";
 import { scoreView, pagesView } from "./score.js";
 import { record, fileToWav, MAX_SECONDS } from "./recorder.js";
 
 const main = document.getElementById("app"), bar = document.getElementById("bar");
 let me = null, cleanup = null, turn = 0;
 const go = (hash) => { if (location.hash === hash) route(); else location.hash = hash; };
-const submit = (text, cls = "main") => h("div", {}, h("button", { class: `btn ${cls}` }, text));
-const input = (name, props = {}) => h("input", { name, ...props });
 const sheet = (title, ...kids) => h("section", { class: "sheet" }, title && h("h2", {}, title), ...kids);
 const STATUS = { reading: "楽譜を読み取り中", review: "楽譜の確認待ち", failed: "楽譜を読めませんでした" };
 const greet = (title, text) => h("div", { class: "greet" }, h("img", { src: "cat.svg", alt: "", width: 300, height: 130 }), h("div", {}, h("h1", {}, title), h("p", { class: "soft" }, text)));
@@ -21,7 +20,7 @@ const act = (fn) => async (e) => {
 function header() {
   bar.replaceChildren(...(me ? [h("nav", {}, h("a", { class: "brand", href: "#/" }, h("img", { src: "icon.svg", alt: "", width: 32, height: 32 }), "ピアノート"),
     h("a", { href: "#/me" }, me.name),
-    h("button", { type: "button", onclick: act(async () => { await post("/logout"); me = null; go("#/"); }) }, "ログアウト"))] : []));
+    h("button", { type: "button", onclick: act(async () => { await post("/logout"); clearDrafts(); me = null; go("#/"); }) }, "ログアウト"))] : []));
 }
 
 // 再設定コードは一度しか見せられないので、控えたことを確かめてから進む
@@ -221,7 +220,12 @@ async function piecePage(live, id) {
         h("tbody", {}, p.takes.toReversed().map((t) => h("tr", {}, h("td", {}, h("a", { href: `#/t/${t.id}` }, day(t.day))),
           h("td", {}, t.audio ? HAND[t.hand] + rangeText(t, p.meta) : "録音なし"), h("td", { class: "num" }, t.scores ? `${t.scores.total}点` : "ー"),
           h("td", { class: "num" }, t.bpm ? `♩=${t.bpm}` : "ー"), h("td", { class: "num" }, dur(t.seconds))))))) : h("p", { class: "empty" }, "まだ録音がありません。")),
-      p.kind === "xml" && h("div", {}, h("a", { class: "small", href: `#/p/${id}/check` }, "曲名、目標の速さ、採点する小節を変える")),
+      p.kind === "xml" && sheet("楽譜の編集とダウンロード", h("p", {}, "音符を足したり直したりして、編曲した楽譜を新しい曲として保存できます。"),
+        h("div", { class: "row", style: { margin: ".9rem 0 .5rem" } }, h("a", { class: "btn main", href: `#/p/${id}/edit` }, "楽譜を編集する"),
+          h("button", { class: "btn", type: "button", onclick: act(() => printScore(p)) }, "PDF・印刷"),
+          h("button", { class: "btn", type: "button", onclick: act(() => download(p)) }, "MusicXML")),
+        h("p", { class: "small soft" }, "MusicXML は、MuseScore などの楽譜ソフトで開ける形式です。"),
+        h("a", { class: "small", href: `#/p/${id}/check` }, "曲名、目標の速さ、採点する小節を変える")),
       p.relation !== "teacher" && h("div", {}, h("button", { class: "link", type: "button", onclick: act(async () => {
         if (!confirm(`「${p.title}」と、この曲の録音 ${p.takes.length} 件をすべて削除します。元に戻せません。`)) return;
         await del(`/pieces/${id}`); toast("曲を削除しました。"); go(home(p.student_id));
@@ -266,12 +270,22 @@ async function checkPage(live, id, p) {
         }, said, field("曲名", input("title", { required: true, maxlength: 40, value: p.title })),
           field("目標の速さ（♩=）", input("tempo", { type: "number", min: 20, max: 300, required: true, value: String(p.meta.tempo), inputmode: "numeric" }), photo ? "速さの表示は写真から読み取れません。楽譜を見て入力してください" : "1 分間の四分音符の数"),
           submit(review ? "この楽譜で始める" : "保存する"))),
-        sheet("間違いが多いとき", h("p", {}, "楽譜を書き出して MuseScore などの楽譜ソフトで直し、差し替えられます。"),
+        sheet("音を直したいとき", h("p", {}, "この画面で、音符を足したり直したりできます。"),
+          h("p", { style: { margin: ".75rem 0" } }, h("a", { class: "btn", href: `#/p/${id}/edit` }, "楽譜を編集する")),
+          h("p", {}, "楽譜ソフトを使う場合は、書き出して直し、差し替えてください。"),
           h("p", {}, h("a", { href: `/api/pieces/${id}/score`, download: `${p.title}.musicxml` }, "MusicXML を書き出す")), field("直した楽譜に差し替える", swap),
           review && h("button", { class: "link", type: "button", onclick: act(async () => {
             if (!confirm("この曲を削除して、最初からやり直しますか？")) return;
             await del(`/pieces/${id}`); go(`#/s/${p.student_id}/add`);
           }) }, "この曲を削除してやり直す")))));
+}
+
+async function editPiece(live, id) {
+  const p = await get(`/pieces/${id}`);
+  if (!live()) return;
+  if (p.kind !== "xml") return go(`#/p/${id}`);
+  const close = await editPage(main, p, { live, go });
+  live() ? (cleanup = close) : close?.();
 }
 
 // ---------- 設定・案内 ----------
@@ -451,7 +465,7 @@ async function takePage(live, id) {
 // ---------- 画面の切り替え ----------
 const routes = [
   [/^#\/s\/(\d+)$/, studentPage], [/^#\/s\/(\d+)\/share$/, sharePage], [/^#\/s\/(\d+)\/add$/, addPage],
-  [/^#\/p\/(\d+)$/, piecePage], [/^#\/p\/(\d+)\/check$/, checkPage], [/^#\/me$/, accountPage], [/^#\/p\/(\d+)\/rec$/, recordPage], [/^#\/t\/(\d+)$/, takePage],
+  [/^#\/p\/(\d+)$/, piecePage], [/^#\/p\/(\d+)\/check$/, checkPage], [/^#\/p\/(\d+)\/edit$/, editPiece], [/^#\/me$/, accountPage], [/^#\/p\/(\d+)\/rec$/, recordPage], [/^#\/t\/(\d+)$/, takePage],
 ];
 let last = "";
 async function route() {

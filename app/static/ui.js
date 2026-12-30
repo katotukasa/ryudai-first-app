@@ -67,6 +67,8 @@ export function form(props, submit, ...kids) {
 }
 
 export const field = (label, input, hint) => h("label", {}, label, hint && h("small", {}, hint), input);
+export const submit = (text, cls = "main") => h("div", {}, h("button", { class: `btn ${cls}` }, text));
+export const input = (name, props = {}) => h("input", { name, ...props });
 export const radios = (legend, name, options, value) => h("fieldset", { class: "pick" }, h("legend", {}, legend),
   options.map(([v, text]) => h("label", {}, h("input", { type: "radio", name, value: String(v), checked: v === value }), text)));
 

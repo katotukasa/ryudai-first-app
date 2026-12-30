@@ -1,7 +1,7 @@
 import { h, level, hanamaru } from "./ui.js";
 
 let loading;
-const library = () => loading ??= new Promise((ok, ng) => {
+export const library = () => loading ??= new Promise((ok, ng) => {
   const el = h("script", { src: "vendor/opensheetmusicdisplay.min.js" });
   el.onload = ok;
   el.onerror = () => { loading = null; ng(new Error("楽譜を表示する部品を読み込めませんでした。再読み込みしてください。")); };

@@ -1,9 +1,12 @@
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
 from app import db, growth
 from tests.synth import load, notes_of, play
+
+SAMPLES = Path(__file__).parent.parent / "app" / "samples"
 
 TODAY = datetime.now(timezone.utc).date().isoformat()
 
@@ -270,3 +273,20 @@ def test_interrupted_reading_is_resumed_once(make, monkeypatch):
     assert s.get(f"/api/pieces/{pid}").json()["status"] == "reading"
     omr.resume()
     assert s.get(f"/api/pieces/{pid}").json()["status"] == "failed"
+
+
+def test_edited_score(make):
+    kid, xml = make("arranger"), (SAMPLES / "twinkle.musicxml").read_bytes()
+    sid = kid.get("/api/me").json()["id"]
+    pid = kid.post(f"/api/students/{sid}/pieces", data={"sample": "twinkle"}).json()["id"]
+    n = kid.get(f"/api/pieces/{pid}").json()["meta"]["measures"]
+    assert kid.put(f"/api/pieces/{pid}", json={"title": "星", "tempo": 72, "skip": [1]}).status_code == 200
+    # 編集画面からの保存は、速さ・外した小節・状態を保つ
+    assert kid.post(f"/api/pieces/{pid}/score", data={"keep": "true"}, files={"file": ("s.musicxml", xml)}).status_code == 200
+    p = kid.get(f"/api/pieces/{pid}").json()
+    assert (p["status"], p["meta"]["tempo"], p["meta"]["skip"], p["meta"]["measures"]) == ("ready", 72, [1], n)
+    # ファイルの差し替えは、これまでどおり確認からやり直す
+    assert kid.post(f"/api/pieces/{pid}/score", files={"file": ("s.musicxml", xml)}).status_code == 200
+    assert kid.get(f"/api/pieces/{pid}").json()["status"] == "review"
+    other = make("stranger")
+    assert other.post(f"/api/pieces/{pid}/score", data={"keep": "true"}, files={"file": ("s.musicxml", xml)}).status_code == 404
