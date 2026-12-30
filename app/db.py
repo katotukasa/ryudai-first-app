@@ -68,6 +68,13 @@ CREATE TABLE IF NOT EXISTS class_teachers(
 CREATE TABLE IF NOT EXISTS class_students(
   class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
   student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, PRIMARY KEY(class_id, student_id));
+CREATE TABLE IF NOT EXISTS plans(            -- 先生が決めた練習日。生徒 1 人・1 日で 1 行
+  id INTEGER PRIMARY KEY, student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  author_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  day TEXT NOT NULL, minutes INTEGER, note TEXT NOT NULL DEFAULT '',
+  series TEXT NOT NULL);                     -- いっしょに決めた練習日に共通の印
+CREATE INDEX IF NOT EXISTS plans_by_student ON plans(student_id, day);
+CREATE INDEX IF NOT EXISTS plans_by_series ON plans(series);
 CREATE TABLE IF NOT EXISTS outbox(           -- 送信待ちのメール（app/notify.py）
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   practice_id INTEGER NOT NULL REFERENCES practices(id) ON DELETE CASCADE,

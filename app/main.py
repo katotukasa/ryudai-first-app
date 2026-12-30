@@ -18,7 +18,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Respon
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints
 
 from . import analysis, db, growth, notify, omr, remote, score as sc
 
@@ -803,6 +803,7 @@ def student(student_id: int, today: str, user: User, con: DB):
         "JOIN users s ON s.id=l.student_id WHERE l.student_id=? ORDER BY l.kind,u.name", (student_id,))]
     return {"id": s["id"], "name": s["name"], "relation": rel, "manager": is_manager(con, user, student_id),
             "managed": s["managed_by"] is not None, "pieces": pieces, "recent": recent, "links": links,
+            "plans": plans_of(con, "p.student_id=? AND p.day>=? ORDER BY p.day,p.id LIMIT 3", (student_id, today)),
             "classes": [] if rel == "teacher" else classes_of(con, student_id),
             "habit": growth.habit(days, date.fromisoformat(today))}
 
@@ -824,6 +825,112 @@ def log_practice(student_id: int, body: LogBody, user: User, con: DB):
     con.execute("INSERT INTO practices(student_id,piece_id,day,created,seconds,memo) VALUES(?,?,?,?,?,?)",
                 (student_id, body.piece_id, local_day(body.day, 60), now_iso(), body.minutes * 60, body.memo))
     return {"ok": True}
+
+
+# ---------- 練習日とカレンダー ----------
+
+Month = Annotated[str, StringConstraints(pattern=r"^20\d\d-(0[1-9]|1[0-2])$")]
+
+
+def plans_of(con, where: str, values: tuple) -> list[dict]:
+    return [dict(r) for r in con.execute(
+        "SELECT p.id,p.student_id,p.day,p.minutes,p.note,p.series,u.name author FROM plans p "
+        f"LEFT JOIN users u ON u.id=p.author_id WHERE {where}", values)]
+
+
+def plan_day(day: str) -> date:
+    try:
+        d = date.fromisoformat(day)
+    except ValueError:
+        raise HTTPException(422, "日付が正しくありません。") from None
+    if abs((d - datetime.now(timezone.utc).date()).days) > 400:
+        raise HTTPException(422, "練習日は、前後 1 年までの日付で決めてください。")
+    return d
+
+
+@app.get("/api/students/{student_id}/calendar")
+def student_calendar(student_id: int, month: Month, user: User, con: DB):
+    rel = access(con, user, student_id)
+    takes = [{"id": r["id"], "day": r["day"], "seconds": r["seconds"], "title": r["title"], "memo": r["memo"], "audio": bool(r["audio"]),
+              "total": (json.loads(r["result"]).get("scores") or {}).get("total") if r["result"] else None}
+             for r in con.execute("SELECT p.*,pc.title FROM practices p LEFT JOIN pieces pc ON pc.id=p.piece_id "
+                                  "WHERE p.student_id=? AND p.day LIKE ? ORDER BY p.day,p.id", (student_id, month + "-%"))]
+    name = con.execute("SELECT name FROM users WHERE id=?", (student_id,)).fetchone()["name"]
+    return {"name": name, "relation": rel, "takes": takes,
+            "plans": plans_of(con, "p.student_id=? AND p.day LIKE ? ORDER BY p.day,p.id", (student_id, month + "-%"))}
+
+
+@app.get("/api/classes/{class_id}/calendar")
+def class_calendar(class_id: int, month: Month, user: User, con: DB):
+    c, _, mine = class_of(con, user, class_id)
+    need(mine)
+    inside = "p.student_id IN (SELECT student_id FROM class_students WHERE class_id=?) AND p.day LIKE ?"
+    return {"name": c["name"],
+            "students": [dict(r) for r in con.execute(
+                "SELECT u.id,u.name FROM class_students m JOIN users u ON u.id=m.student_id WHERE m.class_id=? ORDER BY u.name", (class_id,))],
+            "days": [dict(r) for r in con.execute(
+                f"SELECT p.student_id,p.day,SUM(p.seconds) seconds FROM practices p WHERE {inside} GROUP BY p.student_id,p.day",
+                (class_id, month + "-%"))],
+            "plans": plans_of(con, inside + " ORDER BY p.day,p.id", (class_id, month + "-%"))}
+
+
+class PlanBody(BaseModel):
+    minutes: Annotated[int, Field(ge=1, le=600)] | None = None
+    note: Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)] = ""
+
+
+class NewPlans(PlanBody):
+    students: Annotated[list[int], Field(min_length=1, max_length=200)]
+    days: Annotated[list[str], Field(min_length=1, max_length=120)]
+
+
+class PlanEdit(PlanBody):
+    day: str
+    later: bool = False      # これより後の、いっしょに決めた練習日も
+    everyone: bool = False   # いっしょに決めた、ほかの生徒の分も
+
+
+@app.post("/api/plans")
+def add_plans(body: NewPlans, user: User, con: DB):
+    students, days = set(body.students), sorted({plan_day(d).isoformat() for d in body.days})
+    for s in students:
+        need(access(con, user, s) == "teacher")
+        if con.execute("SELECT COUNT(*) n FROM plans WHERE student_id=?", (s,)).fetchone()["n"] + len(days) > 2000:
+            raise HTTPException(400, "練習日が多すぎます。いらない練習日を消してください。")
+    series = secrets.token_hex(8)
+    con.executemany("INSERT INTO plans(student_id,author_id,day,minutes,note,series) VALUES(?,?,?,?,?,?)",
+                    [(s, user["id"], d, body.minutes, body.note, series) for s in sorted(students) for d in days])
+    return {"count": len(students) * len(days)}
+
+
+def plan_rows(con, user, plan_id: int, later: bool, everyone: bool):
+    """変える対象の行。ほかの生徒の分は、自分が担当している生徒の、内容を個別に変えていないものだけ。"""
+    p = con.execute("SELECT * FROM plans WHERE id=?", (plan_id,)).fetchone()
+    if not p:
+        raise HTTPException(404, "見つかりません。")
+    need(access(con, user, p["student_id"]) == "teacher")
+    return p, con.execute(
+        "SELECT * FROM plans WHERE id=:id OR (series=:series AND (day=:day OR (:later AND day>:day)) AND (student_id=:s OR "
+        "(:everyone AND note=:note AND minutes IS :minutes AND student_id IN (SELECT student_id FROM viewers WHERE viewer_id=:me AND kind='teacher'))) "
+        "AND (:later OR :everyone))",
+        {"id": plan_id, "series": p["series"], "day": p["day"], "s": p["student_id"], "me": user["id"], "note": p["note"], "minutes": p["minutes"],
+         "later": later, "everyone": everyone}).fetchall()
+
+
+@app.put("/api/plans/{plan_id}")
+def edit_plan(plan_id: int, body: PlanEdit, user: User, con: DB):
+    p, rows = plan_rows(con, user, plan_id, body.later, body.everyone)
+    move = plan_day(body.day) - date.fromisoformat(p["day"])
+    con.executemany("UPDATE plans SET day=?,minutes=?,note=? WHERE id=?",
+                    [((date.fromisoformat(r["day"]) + move).isoformat(), body.minutes, body.note, r["id"]) for r in rows])
+    return {"count": len(rows)}
+
+
+@app.delete("/api/plans/{plan_id}")
+def delete_plan(plan_id: int, user: User, con: DB, later: bool = False, everyone: bool = False):
+    _, rows = plan_rows(con, user, plan_id, later, everyone)
+    con.executemany("DELETE FROM plans WHERE id=?", [(r["id"],) for r in rows])
+    return {"count": len(rows)}
 
 
 # ---------- 曲 ----------

@@ -208,3 +208,23 @@ body:has(.deck) #toast { bottom: auto; top: 1rem }
   #print svg { display: block; width: 210mm; height: auto; max-height: 297mm; break-after: page; break-inside: avoid }
   #print > :last-child svg { break-after: auto }
 }
+
+/* 練習カレンダー */
+.turn { display: flex; align-items: center; justify-content: space-between; margin-bottom: 1rem }
+.picks { background: var(--marker); color: #3d3000; border-radius: 14px; padding: .6rem .9rem; margin-bottom: 1rem }
+.turn .btn { min-width: 44px; padding: 0 }
+.month { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px }
+.month .wd { text-align: center; font-size: .8rem; color: var(--soft) }
+.month .d { position: relative; min-width: 0; height: 68px; padding: 5px 2px; border: 2px solid transparent; border-radius: 14px; background: var(--paper); color: var(--ink); font: inherit; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 1px; line-height: 1.2 }
+.month .d b { font-family: var(--round); font-size: .95rem } .month .d small { font-size: .72rem; margin-top: auto; white-space: nowrap }
+.month .did, .k.did { background: var(--blue-3) } .month .more, .k.more { background: var(--blue-2) }
+.month .d svg { color: var(--red) }
+.month .d i, .k.todo { width: 16px; height: 16px; border-radius: 50%; background: var(--marker); border: 2px solid var(--marker-ink) }
+.month .past i { background: none; border-style: dashed }
+.month .now b { background: var(--ink); color: #fff; border-radius: 999px; min-width: 1.6em; padding: 0 .35em }
+.month .d:hover { border-color: var(--blue-2) } .month .d[aria-pressed="true"] { border-color: var(--blue) }
+.month.choosing .d[aria-pressed="true"] { background: var(--marker); border-color: var(--marker-ink) }
+.sheet .month + .key { margin: 1rem 0 .5rem } .key svg { color: var(--red); vertical-align: middle }
+.plan { border-left: 6px solid var(--marker); padding: .1rem 0 .1rem .8rem; margin-bottom: 1rem }
+.plan details { margin-top: .4rem }
+@media (max-width: 599px) { .month { gap: 3px } .month .d { height: 62px; border-radius: 11px } }

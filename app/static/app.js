@@ -1,6 +1,7 @@
 import { h, s, get, post, put, del, form, field, radios, toast, today, day, dur, clock, signed, legend, strip, hanamaru, circle, submit, input, HAND, SKILLS } from "./ui.js";
 import { lineChart, calendar } from "./charts.js";
 import { editPage, download, printScore, clearDrafts } from "./edit.js";
+import { calendarPage, nextPlans } from "./plan.js";
 import { scoreView, pagesView } from "./score.js";
 import { record, fileToWav, MAX_SECONDS } from "./recorder.js";
 
@@ -239,7 +240,7 @@ async function classPage(live, id) {
     if (c.code && !confirm("新しいコードにすると、前のコードでは入れなくなります。いまの生徒はそのままです。")) return;
     await post(`/classes/${id}/code`); route();
   }) }, label);
-  main.replaceChildren(h("div", { class: "head" }, h("div", {}, h("a", { class: "back", href: `#/school/${c.school.id}` }, `${c.school.name}に戻る`), h("h1", {}, c.name), c.note && h("p", { class: "soft" }, c.note))),
+  main.replaceChildren(h("div", { class: "head" }, h("div", {}, h("a", { class: "back", href: `#/school/${c.school.id}` }, `${c.school.name}に戻る`), h("h1", {}, c.name), c.note && h("p", { class: "soft" }, c.note)), c.mine && h("a", { class: "btn main", href: `#/class/${id}/cal` }, "カレンダーと練習日")),
     h("div", { class: "cols" },
       sheet(`生徒 ${c.students.length} 人`, !c.mine && c.students.length > 0 && h("p", { class: "small soft" }, "担当の先生だけが、練習の記録を見られます。"),
         c.students.length ? h("ul", { class: "list" }, c.students.map((s) => h("li", { class: "row" }, h(c.mine ? "a" : "div", { class: "item", style: { flex: "1 1 14rem" }, href: c.mine ? `#/s/${s.id}` : null },
@@ -263,6 +264,10 @@ async function classPage(live, id) {
           field("クラスの名前", input("name", { required: true, maxlength: 40, value: c.name })), field("曜日や時間など", input("note", { maxlength: 100, value: c.note })), submit("保存する", "")),
           h("p", { style: { marginTop: "1rem" } }, danger("このクラスを削除する", `「${c.name}」を削除します。担当の先生は、生徒の記録を見られなくなります。生徒の録音や楽譜は、生徒の手元に残ります。`, async () => { await del(`/classes/${id}`); toast("クラスを削除しました。"); go(`#/school/${c.school.id}`); }))))));
 }
+
+// ---------- カレンダー ----------
+const studentCal = (live, id) => calendarPage(main, { kind: "student", id, live, act, sheet, back: { href: home(id), text: "練習に戻る", mine: me.role === "student" } });
+const classCal = (live, id) => calendarPage(main, { kind: "class", id, live, act, sheet, back: { href: `#/class/${id}`, text: "クラスに戻る" } });
 
 // ---------- 生徒のページ ----------
 async function studentPage(live, id) {
@@ -288,8 +293,10 @@ async function studentPage(live, id) {
             r.unread ? h("span", { class: "tag" }, "新しいコメント") : r.comments > 0 && h("span", {}, `コメント ${r.comments} 件`)),
           r.memo && h("div", { class: "small" }, r.memo))))) : h("p", { class: "empty" }, "録音すると、ここに並びます。"))),
       h("div", { class: "stack" },
+        s.plans.length > 0 && sheet("次の練習日", nextPlans(s.plans)),
         sheet("練習の頻度", h("p", { class: "week" }, `今週 ${b.week_days} 日、${b.week_minutes} 分`), h("p", { class: "small soft" }, compare),
           b.streak >= 2 && h("p", {}, `${b.streak} 日続けて練習しています。`), calendar(b.calendar),
+          h("p", { style: { margin: ".75rem 0" } }, h("a", { class: "btn", href: `#/s/${id}/cal` }, canLog ? "カレンダーを見る" : "カレンダーと練習日")),
           canLog && h("details", {}, h("summary", {}, "録音しない練習を記録する"), form({}, async (f) => {
             await post(`/students/${id}/log`, { day: f.get("day"), minutes: +f.get("minutes"), piece_id: +f.get("piece") || null, memo: f.get("memo") });
             toast("練習を記録しました。"); route();
@@ -639,7 +646,7 @@ async function takePage(live, id) {
 // ---------- 画面の切り替え ----------
 const routes = [
   [/^#\/s\/(\d+)$/, studentPage], [/^#\/s\/(\d+)\/share$/, sharePage], [/^#\/s\/(\d+)\/add$/, addPage],
-  [/^#\/school\/(\d+)$/, schoolPage], [/^#\/class\/(\d+)$/, classPage],
+  [/^#\/school\/(\d+)$/, schoolPage], [/^#\/class\/(\d+)$/, classPage], [/^#\/class\/(\d+)\/cal$/, classCal], [/^#\/s\/(\d+)\/cal$/, studentCal],
   [/^#\/p\/(\d+)$/, piecePage], [/^#\/p\/(\d+)\/check$/, checkPage], [/^#\/p\/(\d+)\/edit$/, editPiece], [/^#\/me$/, accountPage], [/^#\/news$/, newsPage], [/^#\/p\/(\d+)\/rec$/, recordPage], [/^#\/t\/(\d+)$/, takePage],
 ];
 let last = "";
