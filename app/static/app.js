@@ -111,7 +111,7 @@ async function gate(live) {
     const student = whoIs.querySelector("[value=student]").checked;
     signup.required = !student;
     signupName.textContent = student ? "登録コード（あとからでも入力できます）" : "登録コード";
-    signupHint.textContent = student ? "まだ持っていなければ、空のまま登録できます。先生のコードは、登録したあとの画面で入力します" : "試験公開中です。運営者から受け取ったコードを入力してください";
+    signupHint.textContent = student ? "先生がいない方は、運営者から受け取った登録コードを入力してください。先生に習っている方は、空のまま登録して、あとで先生のコードを入力できます" : "試験公開中です。運営者から受け取ったコードを入力してください";
   };
   whoIs.onchange();
   const tabs = {
@@ -293,9 +293,10 @@ async function studentPage(live, id) {
   if (me.role === "student") me = await get("/me");
   if (!live()) return;
   if (me.pending) return main.replaceChildren(
-    greet("ようこそ", "先生のコードを入力すると、楽譜の追加や録音を始められます。"),
-    h("div", { class: "cols even" }, codeSheet("先生から受け取ったクラスコード（8 文字）か、登録コード", id, "先生のコードを入力する"),
-      sheet("コードをまだ持っていないとき", h("ul", { class: "tips" }, h("li", {}, "先生がアプリでクラスを作ると、クラスコードが出ます。受け取ったら、この画面で入力してください。"),
+    greet("ようこそ", "コードを入力すると、楽譜の追加や録音を始められます。"),
+    h("div", { class: "cols even" }, codeSheet("先生がいる方は、先生から受け取ったクラスコード（8 文字）。先生がいない方は、登録コード", id, "コードを入力する"),
+      sheet("コードをまだ持っていないとき", h("ul", { class: "tips" }, h("li", {}, "先生がいない方は、運営者から登録コードを受け取って入力してください。ひとりでも、楽譜の追加、録音、採点、練習の記録を使えます。"),
+        h("li", {}, "先生がアプリでクラスを作ると、クラスコードが出ます。受け取ったら、この画面で入力してください。"),
         h("li", {}, "自分の招待コードを先生に渡す方法もあります。先生が入力すると、この画面も使えるようになります。")),
         h("p", { style: { marginTop: "1rem" } }, h("a", { class: "btn", href: `#/s/${id}/share` }, "自分の招待コードを出す")))));
   const mine = s.relation === "self", canLog = s.relation !== "teacher", b = s.habit;

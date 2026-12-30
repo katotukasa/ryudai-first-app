@@ -205,7 +205,7 @@ def approve(con, student_ids) -> None:
 
 def check_approved(con, student_id: int) -> None:
     if con.execute("SELECT pending FROM users WHERE id=?", (student_id,)).fetchone()["pending"]:
-        raise HTTPException(403, "先生から受け取ったコードを入力すると、使い始められます。最初の画面で入力してください。")
+        raise HTTPException(403, "先生のコードか登録コードを入力すると、使い始められます。最初の画面で入力してください。")
 
 
 @app.post("/api/register")
