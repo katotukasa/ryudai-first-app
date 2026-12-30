@@ -39,7 +39,7 @@ async def lifespan(_):
         remote.flush(db.data_dir() / "app.db")
 
 
-app = FastAPI(title="ピアノ練習ノート", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="ぽろんノート", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
 @app.middleware("http")

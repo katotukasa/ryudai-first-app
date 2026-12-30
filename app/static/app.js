@@ -19,7 +19,7 @@ const act = (fn) => async (e) => {
 };
 
 function header() {
-  bar.replaceChildren(...(me ? [h("nav", {}, h("a", { class: "brand", href: "#/" }, "ピアノ練習ノート"),
+  bar.replaceChildren(...(me ? [h("nav", {}, h("a", { class: "brand", href: "#/" }, h("img", { src: "icon.svg", alt: "", width: 32, height: 32 }), "ぽろんノート"),
     h("a", { href: "#/me" }, me.name),
     h("button", { type: "button", onclick: act(async () => { await post("/logout"); me = null; go("#/"); }) }, "ログアウト"))] : []));
 }
@@ -67,8 +67,8 @@ async function gate(live) {
   }
   open("login");
   main.replaceChildren(h("div", { class: "gate" },
-    h("div", { class: "hello" }, h("img", { src: "lesson.svg", width: 640, height: 500, alt: "ピアノを弾く子どもと、そばで見守る先生、ピアノの上で眠るねこの挿絵" }),
-      h("h1", {}, h("span", {}, "きょうの練習を、"), h("span", {}, "楽譜の上に。"))),
+    h("div", { class: "hello" }, h("img", { src: "lesson.svg", width: 640, height: 500, alt: "ピアノを弾く子どもと、そばで見守る先生、ピアノの上で眠るねこの「ぽろん」の挿絵" }),
+      h("h1", {}, "ぽろんノート"), h("p", { class: "catch" }, h("span", {}, "きょうの練習を、"), h("span", {}, "楽譜の上に。"))),
     h("div", { class: "about" }, h("p", { class: "lead" }, "弾いた音を録ると、どの小節が仕上がって、どこがもう少しかを楽譜に色で示します。先生からの言葉も、同じ楽譜の上に届きます。"),
       strip({ total: 24, mastered: 11, tried: 19, measures: [96, 92, 88, 90, 74, 91, 95, 70, 66, 90, 93, 52, 48, 71, 87, 92, 78, 55, 64] .concat(Array(5).fill(null)) }), legend()),
     h("section", { class: "sheet" }, h("div", { class: "tabs", role: "tablist" }, heads), body)));
