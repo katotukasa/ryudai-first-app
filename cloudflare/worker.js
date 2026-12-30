@@ -86,9 +86,9 @@ export default {
     if (!url.pathname.startsWith("/api/")) {
       const f = Object.hasOwn(files, url.pathname) && files[url.pathname];
       if (!f) return new Response("見つかりません。", { status: 404, headers: HEADERS });
-      const headers = { ...HEADERS, "Content-Type": f.type, ETag: f.etag, "Cache-Control": "no-cache" };
+      const headers = { ...HEADERS, "Content-Type": f.type, ETag: f.etag, "Cache-Control": f.binary ? "public, max-age=604800" : "no-cache" };
       const same = req.headers.get("If-None-Match")?.includes(f.etag.slice(1, -1));
-      return new Response(same || req.method === "HEAD" ? null : f.body, { status: same ? 304 : 200, headers });
+      return new Response(same || req.method === "HEAD" ? null : f.binary ? Uint8Array.from(atob(f.body), (c) => c.charCodeAt(0)) : f.body, { status: same ? 304 : 200, headers });
     }
     const headers = new Headers(req.headers);
     headers.set("X-Forwarded-For", req.headers.get("CF-Connecting-IP") || "");

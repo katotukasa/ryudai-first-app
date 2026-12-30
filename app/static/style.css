@@ -1,10 +1,10 @@
 /* 赤青えんぴつ: 青 = アプリの採点と操作 / 赤 = 先生・保護者からの言葉 / 黄 = 次に練習する所 */
 :root {
-  --paper: #eef3fa; --sheet: #fff; --ink: #1b2a4a; --soft: #55637f; --line: #d3dcea;
+  --paper: #f3f7fd; --sheet: #fff; --ink: #1b2a4a; --soft: #55637f; --line: #dbe4f2;
   --blue: #2450a4; --blue-2: #8fb0e6; --blue-3: #dbe6f8;
   --red: #c4243d; --red-3: #fdeef0; --marker: #ffe36e; --marker-ink: #6b5200;
-  --body: "BIZ UDPGothic", "Hiragino Sans", "Noto Sans JP", "Noto Sans CJK JP", "Yu Gothic UI", sans-serif;
-  --round: "Hiragino Maru Gothic ProN", "Zen Maru Gothic", "BIZ UDPGothic", "Noto Sans JP", sans-serif;
+  --body: "Hiragino Maru Gothic ProN", "BIZ UDPGothic", "Hiragino Sans", "Noto Sans JP", "Noto Sans CJK JP", "Yu Gothic UI", sans-serif;
+  --round: "Zen Maru Gothic", "Hiragino Maru Gothic ProN", "BIZ UDPGothic", "Noto Sans JP", sans-serif;
 }
 * { box-sizing: border-box }
 body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.7 var(--body); font-feature-settings: "palt" }
@@ -17,11 +17,11 @@ main:focus-visible { outline: none; box-shadow: none }
 [hidden] { display: none !important }
 .soft { color: var(--soft) } .small { font-size: .875rem } .num { font-variant-numeric: tabular-nums }
 
-#bar { background: var(--blue); color: #fff }
+#bar { background: #dce8fa; color: var(--ink) }
 #bar:empty { display: none }
 #bar nav { max-width: 1080px; margin: auto; padding: .4rem 1rem; display: flex; gap: 1rem; align-items: center }
-#bar a, #bar button { color: #fff; background: none; border: 0; font: inherit; font-size: .9rem; text-decoration: none; padding: .5rem 0; cursor: pointer; min-height: 44px }
-#bar .brand { font: 700 1.05rem var(--round); margin-right: auto; display: flex; align-items: center }
+#bar a, #bar button { color: var(--ink); background: none; border: 0; font: inherit; font-size: .9rem; text-decoration: none; padding: .5rem 0; cursor: pointer; min-height: 44px }
+#bar .brand { color: var(--blue); font: 700 1.1rem var(--round); margin-right: auto; display: flex; align-items: center }
 main { max-width: 1080px; margin: auto; padding: 1.5rem 1rem 5rem }
 .head { display: flex; flex-wrap: wrap; gap: .75rem 1.25rem; align-items: end; margin-bottom: 1.5rem }
 .head > div:first-child { flex: 1 1 16rem; min-width: 0 }
@@ -30,7 +30,7 @@ main { max-width: 1080px; margin: auto; padding: 1.5rem 1rem 5rem }
 .cols > * { min-width: 0 }
 @media (min-width: 860px) { .cols { grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); align-items: start } }
 .stack { display: grid; gap: 1.5rem; min-width: 0 }
-.sheet { background: var(--sheet); border-radius: 6px; padding: 1.25rem; border: 1px solid var(--line) }
+.sheet { background: var(--sheet); border-radius: 22px; padding: 1.4rem; border: 2px solid var(--line) }
 .sheet > h2 { margin-bottom: .75rem }
 .row { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center }
 
@@ -44,13 +44,13 @@ main { max-width: 1080px; margin: auto; padding: 1.5rem 1rem 5rem }
 form { display: grid; gap: 1rem }
 label, .field { display: grid; gap: .3rem; font-weight: 700; font-size: .92rem }
 label small, .field small { font-weight: 400; color: var(--soft) }
-input:not([type=radio], [type=checkbox]), select, textarea { font: 400 16px var(--body); color: var(--ink); padding: .6rem .7rem; border: 1px solid #8593ad; border-radius: 6px; background: #fff; width: 100%; min-height: 44px }
+input:not([type=radio], [type=checkbox]), select, textarea { font: 400 16px var(--body); color: var(--ink); padding: .6rem .7rem; border: 1.5px solid #8593ad; border-radius: 14px; background: #fff; width: 100%; min-height: 44px }
 textarea { min-height: 5.5rem; resize: vertical }
 .check { display: flex; gap: .5rem; align-items: center; font-weight: 400; min-height: 44px }
 .check input, .pick input { width: 1.15rem; height: 1.15rem; accent-color: var(--blue); margin: 0; flex: none }
 .pick { display: flex; flex-wrap: wrap; gap: .5rem; border: 0; padding: 0; margin: 0 }
 .pick legend { font-weight: 700; font-size: .92rem; margin-bottom: .3rem; padding: 0 }
-.pick label { display: flex; gap: .45rem; align-items: center; font-weight: 400; border: 1px solid #8593ad; border-radius: 6px; padding: .4rem .8rem; min-height: 44px; cursor: pointer; background: #fff }
+.pick label { display: flex; gap: .45rem; align-items: center; font-weight: 400; border: 1.5px solid #8593ad; border-radius: 999px; padding: .4rem 1rem; min-height: 44px; cursor: pointer; background: #fff }
 .pick label:has(:checked) { border-color: var(--blue); background: var(--blue-3); font-weight: 700 }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem }
 .error { color: var(--red); font-weight: 700 }
@@ -58,16 +58,26 @@ details > summary { cursor: pointer; color: var(--blue); font-weight: 700; min-h
 details > form { margin-top: .5rem }
 
 /* ログイン */
-.gate { max-width: 60rem; margin: 3vh auto; display: grid; gap: 2rem }
-@media (min-width: 800px) { .gate { grid-template-columns: 1.1fr 1fr; align-items: center } }
-.gate h1 { font-size: clamp(1.9rem, 5vw, 2.7rem) }
-.gate .lead { margin: 1rem 0 1.25rem; max-width: 30em }
+.gate { max-width: 62rem; margin: 0 auto; display: grid; gap: 1.5rem }
+.hello img { display: block; width: 100%; max-width: 32rem; height: auto; margin: -.5rem auto .75rem }
+.gate h1 span { display: inline-block }
+.gate h1 { font-size: clamp(1.7rem, 4.4vw, 2.3rem) }
+.gate .lead { margin: 0 0 1.25rem; max-width: 32em }
+@media (max-width: 799px) { .about { order: 1 } .hello { text-align: center } .hello img { max-width: 22rem } }
+@media (min-width: 800px) { .gate { grid-template: "hello form" auto "about form" 1fr / 1.15fr 1fr; gap: 1rem 2.5rem } .hello { grid-area: hello } .gate .sheet { grid-area: form; align-self: center } .about { grid-area: about } }
+
+/* ねこの挿絵 */
+.greet { display: flex; align-items: center; gap: .5rem 1rem; flex-wrap: wrap }
+.greet img { width: 11rem; height: auto; margin-left: -.4rem }
+.head > div:first-child:has(.greet), .head > .greet { flex-basis: 24rem }
+@media (max-width: 599px) { .head > div:first-child:has(.greet), .head > .greet { flex-basis: 100% } .greet { flex-wrap: nowrap } .greet img { width: 7.5rem } .greet h1 { font-size: 1.4rem } .greet p { font-size: .875rem } }
+.wait { text-align: center; padding-top: 12vh } .wait img { display: block; margin: 0 auto 1rem }
 .tabs { display: flex; gap: 1.25rem; margin-bottom: 1rem; border-bottom: 1px solid var(--line) }
 .tabs button { background: none; border: 0; border-bottom: 3px solid transparent; font: 700 1rem var(--round); color: var(--soft); padding: .5rem 0; min-height: 44px; cursor: pointer }
 .tabs [aria-selected=true] { color: var(--blue); border-color: var(--blue) }
 
 /* 小節の帯 */
-.strip { display: flex; gap: 2px; height: 16px; margin: .5rem 0 .35rem }
+.strip { display: flex; gap: 2px; height: 16px; border-radius: 8px; overflow: hidden; margin: .5rem 0 .35rem }
 .strip i { flex: 1 1 0; min-width: 1px; background: #e6ebf3; border-radius: 2px }
 .strip .s1 { background: var(--marker) } .strip .s2 { background: var(--blue-2) } .strip .s3 { background: var(--blue) }
 .key { display: flex; flex-wrap: wrap; gap: .25rem 1rem; font-size: .82rem; color: var(--soft) }
@@ -77,23 +87,23 @@ details > form { margin-top: .5rem }
 .key .s1 { background: var(--marker) } .key .s2 { background: var(--blue-2) } .key .s3 { background: var(--blue) }
 
 .list > li { border-top: 1px solid var(--line) } .list > li:first-child { border-top: 0 }
-.list a.item { display: block; padding: .85rem .5rem; margin: 0 -.5rem; color: inherit; text-decoration: none; border-radius: 4px }
+.list a.item { display: block; padding: .85rem .5rem; margin: 0 -.5rem; color: inherit; text-decoration: none; border-radius: 14px }
 .list a.item:hover { background: var(--paper) }
 .item .top { display: flex; gap: .75rem; align-items: baseline; justify-content: space-between }
 .item .top b { font-family: var(--round); font-size: 1.08rem; min-width: 0; overflow-wrap: anywhere }
 .pt { font: 700 1.25rem var(--round); white-space: nowrap; font-variant-numeric: tabular-nums } .pt small { font-size: .75rem; font-weight: 400 }
-.tag { display: inline-block; font-size: .8rem; font-weight: 700; color: var(--red); background: var(--red-3); border-radius: 4px; padding: 0 .5rem }
+.tag { display: inline-block; font-size: .8rem; font-weight: 700; color: var(--red); background: var(--red-3); border-radius: 999px; padding: .1rem .7rem }
 .empty { padding: .5rem 0 1rem; color: var(--soft) }
 
 /* 練習カレンダー */
 .week { font: 700 1.5rem/1.4 var(--round); margin-bottom: .1rem }
 .cal { display: grid; grid-template-columns: 1.4em repeat(12, 1fr); gap: 3px; margin-top: 1rem; font-size: .72rem; color: var(--soft); align-items: center }
-.cal .c { aspect-ratio: 1; border-radius: 3px; background: #e6ebf3; border: 0; padding: 0 }
+.cal .c { aspect-ratio: 1; border-radius: 30%; background: #e6ebf3; border: 0; padding: 0 }
 .cal .c1 { background: #b9cef0 } .cal .c2 { background: #6f97da } .cal .c3 { background: var(--blue) }
 .cal .future { visibility: hidden } .cal .today { box-shadow: 0 0 0 2px var(--ink) }
 
 /* 楽譜 */
-.score { position: relative; background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 1.25rem .5rem .5rem; overflow: hidden; min-height: 9rem }
+.score { position: relative; background: #fff; border: 2px solid var(--line); border-radius: 22px; padding: 1.25rem .5rem .5rem; overflow: hidden; min-height: 9rem }
 .score .osmd { position: relative }
 .pages { padding: .5rem }
 .score img { width: 100%; display: block } .score img + img { border-top: 1px solid var(--line); margin-top: .5rem }
@@ -115,11 +125,11 @@ details > form { margin-top: .5rem }
 .grade b { font: 700 2.6rem/1 var(--round); font-variant-numeric: tabular-nums } .grade b small { font-size: .9rem }
 .skills { flex: 1 1 15rem; display: grid; gap: .5rem; font-size: .92rem }
 .skill { display: grid; grid-template-columns: 7.2em 1fr 2.2em 3em; gap: .6rem; align-items: center }
-.skill .track { height: 12px; background: var(--blue-3); border-radius: 0 4px 4px 0; position: relative }
-.skill .track i { position: absolute; inset: 0 auto 0 0; background: var(--blue); border-radius: 0 4px 4px 0 }
+.skill .track { height: 12px; background: var(--blue-3); border-radius: 6px; position: relative }
+.skill .track i { position: absolute; inset: 0 auto 0 0; background: var(--blue); border-radius: 6px }
 .skill .v { font-weight: 700; text-align: right }
 .tips { display: grid; gap: .9rem } .tips li { padding-left: 1.1em; text-indent: -1.1em } .tips li::before { content: "・" }
-.tips .next { background: var(--marker); color: #3d3000; padding: .75rem 1rem; border-radius: 4px }
+.tips .next { background: var(--marker); color: #3d3000; padding: .9rem 1.1rem; border-radius: 16px }
 audio { width: 100% }
 
 /* 赤えんぴつ */
@@ -152,5 +162,5 @@ footer { max-width: 1080px; margin: auto; padding: 0 1rem 2rem; font-size: .875r
 .busy i { display: block; width: 35%; height: 100%; background: var(--blue); border-radius: 3px; animation: slide 1.6s ease-in-out infinite alternate }
 @keyframes slide { to { transform: translateX(186%) } }
 @media (prefers-reduced-motion: reduce) { .busy i { animation: none; width: 100% } }
-#toast { position: fixed; left: 50%; bottom: 1.5rem; transform: translateX(-50%); background: var(--ink); color: #fff; padding: .7rem 1.2rem; border-radius: 6px; max-width: 90vw; z-index: 9 }
+#toast { position: fixed; left: 50%; bottom: 1.5rem; transform: translateX(-50%); background: var(--ink); color: #fff; padding: .7rem 1.3rem; border-radius: 999px; max-width: 90vw; z-index: 9 }
 #toast:empty { display: none }

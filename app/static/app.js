@@ -10,6 +10,7 @@ const submit = (text, cls = "main") => h("div", {}, h("button", { class: `btn ${
 const input = (name, props = {}) => h("input", { name, ...props });
 const sheet = (title, ...kids) => h("section", { class: "sheet" }, title && h("h2", {}, title), ...kids);
 const STATUS = { reading: "楽譜を読み取り中", review: "楽譜の確認待ち", failed: "楽譜を読めませんでした" };
+const greet = (title, text) => h("div", { class: "greet" }, h("img", { src: "cat.svg", alt: "", width: 300, height: 130 }), h("div", {}, h("h1", {}, title), h("p", { class: "soft" }, text)));
 const home = (sid) => (me.role === "student" ? "#/" : `#/s/${sid}`);
 const act = (fn) => async (e) => {
   const b = e.currentTarget;
@@ -66,8 +67,9 @@ async function gate(live) {
   }
   open("login");
   main.replaceChildren(h("div", { class: "gate" },
-    h("div", {}, h("h1", {}, "きょうの練習を、楽譜の上に残す。"),
-      h("p", { class: "lead" }, "弾いた音を録ると、どの小節が仕上がって、どこがもう少しかを楽譜に色で示します。先生からの言葉も、同じ楽譜の上に届きます。"),
+    h("div", { class: "hello" }, h("img", { src: "lesson.svg", width: 640, height: 500, alt: "ピアノを弾く子どもと、そばで見守る先生、ピアノの上で眠るねこの挿絵" }),
+      h("h1", {}, h("span", {}, "きょうの練習を、"), h("span", {}, "楽譜の上に。"))),
+    h("div", { class: "about" }, h("p", { class: "lead" }, "弾いた音を録ると、どの小節が仕上がって、どこがもう少しかを楽譜に色で示します。先生からの言葉も、同じ楽譜の上に届きます。"),
       strip({ total: 24, mastered: 11, tried: 19, measures: [96, 92, 88, 90, 74, 91, 95, 70, 66, 90, 93, 52, 48, 71, 87, 92, 78, 55, 64] .concat(Array(5).fill(null)) }), legend()),
     h("section", { class: "sheet" }, h("div", { class: "tabs", role: "tablist" }, heads), body)));
 }
@@ -77,7 +79,7 @@ async function studentsPage(live) {
   me = await get("/me");
   if (!live()) return;
   const parent = me.role === "parent";
-  main.replaceChildren(h("div", { class: "head" }, h("div", {}, h("h1", {}, parent ? "お子さまの練習" : "生徒の練習"))),
+  main.replaceChildren(h("div", { class: "head" }, greet(parent ? "お子さまの練習" : "生徒の練習", parent ? "小さな「できた」を、いっしょに見つけましょう。" : "コメントは、赤えんぴつの文字で生徒に届きます。")),
     h("div", { class: "cols" },
       sheet(null, me.students.length ? h("ul", { class: "list" }, me.students.map((s) => h("li", {}, h("a", { class: "item", href: `#/s/${s.id}` },
         h("div", { class: "top" }, h("b", {}, s.name), h("span", { class: "small soft" }, `この 7 日間 ${s.week_count} 回`)),
@@ -103,7 +105,8 @@ async function studentPage(live, id) {
   const mine = s.relation === "self", canLog = s.relation !== "teacher", b = s.habit;
   const compare = b.last_week_minutes ? `先週は ${b.last_week_days} 日、${b.last_week_minutes} 分` : "先週の記録はありません";
   main.replaceChildren(
-    h("div", { class: "head" }, h("div", {}, !mine && h("a", { class: "back", href: "#/" }, "一覧に戻る"), h("h1", {}, mine ? "わたしの練習" : `${s.name}さんの練習`)),
+    h("div", { class: "head" }, h("div", {}, !mine && h("a", { class: "back", href: "#/" }, "一覧に戻る"), mine ?
+      greet("わたしの練習", s.recent.some((r) => r.day === today()) ? "きょうも弾けましたね。おつかれさまでした。" : "きょうは、どの曲を弾きますか？") : h("h1", {}, `${s.name}さんの練習`)),
       h("a", { class: "btn", href: `#/s/${id}/share` }, s.manager ? "共有と設定" : "共有"), h("a", { class: "btn main", href: `#/s/${id}/add` }, "曲を追加")),
     h("div", { class: "cols" },
       h("div", { class: "stack" },
@@ -116,7 +119,7 @@ async function studentPage(live, id) {
         sheet("最近の練習", s.recent.length ? h("ul", { class: "list" }, s.recent.map((r) => h("li", {}, h("a", { class: "item", href: `#/t/${r.id}` },
           h("div", { class: "top" }, h("b", {}, r.title || "練習の記録"), r.total != null ? h("span", { class: "pt" }, r.total, h("small", {}, "点")) : null),
           h("div", { class: "row small soft" }, `${day(r.day)}　${dur(r.seconds)}${r.audio ? `　${HAND[r.hand]}` : ""}`,
-            r.unread ? h("span", { class: "tag" }, "新しいコメント") : r.comments > 0 && `コメント ${r.comments} 件`),
+            r.unread ? h("span", { class: "tag" }, "新しいコメント") : r.comments > 0 && h("span", {}, `コメント ${r.comments} 件`)),
           r.memo && h("div", { class: "small" }, r.memo))))) : h("p", { class: "empty" }, "録音すると、ここに並びます。"))),
       h("div", { class: "stack" },
         sheet("練習の頻度", h("p", { class: "week" }, `今週 ${b.week_days} 日、${b.week_minutes} 分`), h("p", { class: "small soft" }, compare),
@@ -293,7 +296,8 @@ function aboutPage() {
     sheet("使っているソフトウェア", h("ul", { class: "tips" },
       h("li", {}, "楽譜の読み取り: Uses homr (", link("https://github.com/liebharc/homr", "https://github.com/liebharc/homr"), "), licensed under AGPL-3.0"),
       h("li", {}, "読み取りの学習済みモデル: homr model weights by the homr contributors, ", link("CC BY-SA 4.0", "https://creativecommons.org/licenses/by-sa/4.0/")),
-      h("li", {}, "楽譜の表示: ", link("OpenSheetMusicDisplay", "https://opensheetmusicdisplay.org/"), "（BSD-3-Clause）")))));
+      h("li", {}, "楽譜の表示: ", link("OpenSheetMusicDisplay", "https://opensheetmusicdisplay.org/"), "（BSD-3-Clause）"),
+      h("li", {}, "見出しの文字: ", link("Zen Maru Gothic", "https://github.com/googlefonts/zen-marugothic"), "（SIL Open Font License 1.1）")))));
 }
 
 // ---------- 録音 ----------

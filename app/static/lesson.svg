@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 500">
+<defs>
+<filter id="w" x="-5%" y="-5%" width="110%" height="110%"><feTurbulence type="fractalNoise" baseFrequency=".022" numOctaves="2" seed="4" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="7"/></filter>
+<filter id="g" x="0" y="0" width="100%" height="100%"><feTurbulence type="fractalNoise" baseFrequency=".7" numOctaves="2" seed="9"/><feColorMatrix values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 -1.1 .66"/><feComposite in2="SourceGraphic" operator="in" result="s"/><feMerge><feMergeNode in="SourceGraphic"/><feMergeNode in="s"/></feMerge></filter>
+<g id="n1"><ellipse rx="11" ry="8" transform="rotate(-20)"/><path d="M8 -3h4v-42h-4z"/><path d="M10 -45c4 12 20 12 17 28c-3 -9 -11 -9 -17 -12z"/></g>
+<g id="n2"><ellipse rx="10" ry="7.5" transform="rotate(-20)"/><ellipse cx="34" cy="-6" rx="10" ry="7.5" transform="rotate(-20 34 -6)"/><path d="M7 -2h4v-38l30 -6v38h4v-50l-38 8z"/></g>
+</defs>
+<g filter="url(#g)"><g filter="url(#w)">
+<path fill="#dce8fa" d="M60 260C40 130 150 40 300 44C450 20 590 110 596 250C604 340 590 420 520 430H120C70 420 66 330 60 260z"/>
+<!-- 窓 -->
+<rect x="96" y="104" width="92" height="116" rx="44" fill="#fff"/><rect x="104" y="112" width="76" height="100" rx="36" fill="#ffe99a"/>
+<path fill="#fff" d="M139 108h6v108h-6zM100 164h84v6h-84z"/>
+<path fill="#fff" opacity=".75" d="M106 188c10 -14 24 -10 28 0c10 -8 24 -4 24 8c-6 14 -46 14 -52 -8z"/>
+<!-- 床 -->
+<ellipse cx="322" cy="436" rx="236" ry="34" fill="#f7cdd2"/><ellipse cx="322" cy="434" rx="196" ry="23" fill="#fbe0e3"/>
+<!-- ピアノ -->
+<rect x="212" y="386" width="22" height="34" rx="6" fill="#345a9f"/><rect x="452" y="386" width="22" height="34" rx="6" fill="#345a9f"/>
+<rect x="204" y="166" width="278" height="232" rx="16" fill="#5b84cc"/>
+<rect x="194" y="152" width="298" height="24" rx="12" fill="#446fbd"/>
+<rect x="222" y="190" width="242" height="78" rx="12" fill="#7ba0de"/>
+<rect x="222" y="318" width="242" height="66" rx="12" fill="#7ba0de"/>
+<rect x="190" y="278" width="306" height="32" rx="10" fill="#446fbd"/>
+<rect x="206" y="280" width="274" height="18" rx="4" fill="#fffdf6"/>
+<path stroke="#c8d3e6" stroke-width="2" d="M226 280v18M246 280v18M266 280v18M286 280v18M306 280v18M326 280v18M346 280v18M366 280v18M386 280v18M406 280v18M426 280v18M446 280v18M466 280v18"/>
+<path stroke="#33425f" stroke-width="8" stroke-linecap="round" d="M226 282v6M246 282v6M286 282v6M306 282v6M326 282v6M366 282v6M386 282v6M426 282v6M446 282v6M466 282v6"/>
+<!-- 楽譜 -->
+<path fill="#fffdf6" d="M282 196q30 -10 60 0q30 -10 60 0v66q-30 -8 -60 0q-30 -8 -60 0z"/>
+<path fill="none" stroke="#b9c6dd" stroke-width="2.5" d="M342 196v66M292 210h40M292 217h40M292 224h40M292 242h40M292 249h40M352 242h40M352 249h40"/>
+<g fill="#33425f"><circle cx="300" cy="218" r="4"/><circle cx="313" cy="212" r="4"/><circle cx="325" cy="222" r="4"/><circle cx="302" cy="248" r="4"/><circle cx="322" cy="244" r="4"/></g>
+<g fill="none" stroke="#d9465c" stroke-width="3.5" stroke-linecap="round"><circle cx="372" cy="218" r="7"/><path d="M372 205a6 6 0 0 1 10 3a6 6 0 0 1 3 10a6 6 0 0 1 -3 10a6 6 0 0 1 -10 3a6 6 0 0 1 -10 -3a6 6 0 0 1 -3 -10a6 6 0 0 1 3 -10a6 6 0 0 1 10 -3"/></g>
+<!-- ねこ -->
+<path fill="none" stroke="#f3b562" stroke-width="13" stroke-linecap="round" d="M234 150c-18 8 -22 26 -14 40c5 9 14 7 14 0"/>
+<path fill="#f3b562" d="M226 156c-4 -34 22 -46 48 -44c26 2 42 18 40 44z"/>
+<path fill="#f3b562" d="M276 118l4 -28l17 12h12l17 -12l4 28c4 22 -10 34 -27 34s-31 -12 -27 -34z"/>
+<path fill="#fff3dd" d="M290 134c4 -7 22 -7 26 0c3 12 -6 17 -13 17s-16 -5 -13 -17z"/>
+<path fill="none" stroke="#6b4a22" stroke-width="3" stroke-linecap="round" d="M285 124q5 5 10 0M311 124q5 5 10 0M297 139q3 4 6 0q3 4 6 0M240 126q5 8 2 16M254 120q5 8 2 16"/>
+<path fill="#d9465c" d="M300 132h6l-3 4z"/>
+<!-- 花びん -->
+<path fill="none" stroke="#6fae86" stroke-width="5" stroke-linecap="round" d="M440 132q-4 -26 -16 -38M442 132q0 -30 4 -50M446 132q6 -22 20 -32"/>
+<path fill="#8cc4a0" d="M438 114q-18 0 -20 -12q16 -2 20 12zM448 112q16 0 18 10q-14 4 -18 -10z"/>
+<g fill="#f08a98"><circle cx="422" cy="88" r="12"/><circle cx="470" cy="94" r="12"/></g><circle cx="446" cy="74" r="14" fill="#ffd95a"/>
+<g fill="#fff3dd"><circle cx="422" cy="88" r="4.5"/><circle cx="470" cy="94" r="4.5"/></g><circle cx="446" cy="74" r="5" fill="#e9a53c"/>
+<path fill="#fff" d="M426 126h36l-5 28h-26z"/>
+<!-- 子ども -->
+<rect x="268" y="376" width="116" height="20" rx="10" fill="#b98455"/><path stroke="#a06f43" stroke-width="10" stroke-linecap="round" d="M282 396l-5 42M370 396l5 42"/>
+<path stroke="#33425f" stroke-width="17" stroke-linecap="round" d="M310 390v28M342 390v28"/><path stroke="#fff" stroke-width="15" stroke-linecap="round" d="M310 418v6M342 418v6"/>
+<path fill="#e2566b" d="M284 382c-3 -40 4 -72 20 -80h44c16 8 23 40 20 80c-20 8 -64 8 -84 0z"/>
+<path fill="none" stroke="#e2566b" stroke-width="21" stroke-linecap="round" d="M298 318c-18 2 -28 -4 -34 -14M354 318c18 2 28 -4 34 -14"/>
+<circle cx="260" cy="297" r="10" fill="#f9d3b4"/><circle cx="392" cy="297" r="10" fill="#f9d3b4"/>
+<path fill="none" stroke="#f08a98" stroke-width="5" stroke-linecap="round" d="M290 352q36 8 72 0M288 366q38 8 76 0"/>
+<rect x="315" y="286" width="22" height="22" rx="9" fill="#f3c5a2"/>
+<circle cx="289" cy="262" r="8" fill="#f9d3b4"/><circle cx="363" cy="262" r="8" fill="#f9d3b4"/>
+<path fill="#6b4a35" d="M288 266c-6 -36 14 -54 38 -54s44 18 38 54c-2 20 -16 30 -38 30s-36 -10 -38 -30z"/>
+<path fill="#6b4a35" d="M322 214q-2 -14 10 -16q-3 8 4 16z"/>
+<path fill="none" stroke="#8a6449" stroke-width="4" stroke-linecap="round" d="M304 232q8 -10 20 -10M326 290q-2 -12 4 -22"/>
+<!-- 先生 -->
+<path stroke="#f9d3b4" stroke-width="13" stroke-linecap="round" d="M506 398v28M534 398v28"/><path stroke="#33425f" stroke-width="15" stroke-linecap="round" d="M502 430h6M532 430h6"/>
+<path fill="#4f8f78" d="M484 316h72l16 90c-30 10 -74 10 -104 0z"/>
+<path fill="#ffd95a" d="M480 330c-4 -46 2 -86 22 -96h36c20 10 26 50 22 96c-22 8 -58 8 -80 0z"/>
+<path fill="none" stroke="#ffd95a" stroke-width="20" stroke-linecap="round" d="M496 252c-22 14 -40 10 -62 -4"/><circle cx="426" cy="243" r="10" fill="#f9d3b4"/>
+<path fill="none" stroke="#f0c23c" stroke-width="20" stroke-linecap="round" d="M548 256c14 26 10 48 0 66"/><circle cx="545" cy="330" r="10" fill="#f9d3b4"/>
+<rect x="509" y="216" width="22" height="26" rx="9" fill="#f3c5a2"/>
+<path fill="#f9d3b4" d="M484 184c0 -24 14 -38 34 -38s36 14 36 38s-16 40 -36 40s-34 -16 -34 -40z"/>
+<path fill="#4b3a38" d="M496 160c4 22 0 36 14 62c24 8 50 -6 50 -40c0 -34 -20 -48 -42 -48c-22 0 -36 14 -36 34c6 2 12 -2 14 -8z"/>
+<circle cx="552" cy="142" r="17" fill="#4b3a38"/><path fill="none" stroke="#d9465c" stroke-width="5" stroke-linecap="round" d="M538 150q4 -10 14 -12"/>
+<path fill="none" stroke="#6b4a35" stroke-width="3" stroke-linecap="round" d="M489 184q3 -4 6 0M488 204q5 3 9 -1"/><circle cx="497" cy="196" r="5" fill="#f5a9a4"/>
+<!-- 音符 -->
+<g fill="#2f5db0"><use href="#n1" x="372" y="110"/></g><g fill="#d9465c"><use href="#n2" x="222" y="78"/></g><g fill="#f0b72f"><use href="#n1" x="568" y="100"/></g><g fill="#7ba0de"><use href="#n1" x="336" y="66"/></g>
+</g></g>
+</svg>
