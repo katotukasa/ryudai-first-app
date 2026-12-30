@@ -1,5 +1,6 @@
 // 画面を配り、/api をコンテナに渡す。コンテナからの保存は R2 に取り次ぐ（app/remote.py の相手）。
 import { Container, ContainerProxy, getContainer } from "@cloudflare/containers";
+import files from "./static.json";
 
 export { ContainerProxy };
 
@@ -83,9 +84,11 @@ export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     if (!url.pathname.startsWith("/api/")) {
-      const page = await env.ASSETS.fetch(req), res = new Response(page.body, page);
-      for (const k in HEADERS) res.headers.set(k, HEADERS[k]);
-      return res;
+      const f = Object.hasOwn(files, url.pathname) && files[url.pathname];
+      if (!f) return new Response("見つかりません。", { status: 404, headers: HEADERS });
+      const headers = { ...HEADERS, "Content-Type": f.type, ETag: f.etag, "Cache-Control": "no-cache" };
+      const same = req.headers.get("If-None-Match")?.includes(f.etag.slice(1, -1));
+      return new Response(same || req.method === "HEAD" ? null : f.body, { status: same ? 304 : 200, headers });
     }
     const headers = new Headers(req.headers);
     headers.set("X-Forwarded-For", req.headers.get("CF-Connecting-IP") || "");

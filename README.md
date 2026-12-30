@@ -43,7 +43,7 @@ python3 -m venv .venv
 ```sh
 cd cloudflare && npm install
 npx wrangler r2 bucket create piano-note   # 初回だけ
-npx wrangler deploy                        # Docker が必要
+npx wrangler deploy                        # Docker が必要。画面のファイルは bundle.js が Worker に含める
 npx wrangler secret put SIGNUP_CODE        # 登録コード。設定するまで登録は受け付けない
 ```
 
