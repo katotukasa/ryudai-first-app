@@ -5,6 +5,7 @@ import { waveView, player, span } from "./wave.js";
 import { stamp, stampName, stampPicker } from "./stamps.js";
 import { calendarPage, nextPlans } from "./plan.js";
 import { scoreView, pagesView } from "./score.js";
+import { helpPage, firstSteps } from "./help.js";
 import { record, fileToWav, MAX_SECONDS } from "./recorder.js";
 
 const main = document.getElementById("app"), bar = document.getElementById("bar");
@@ -12,7 +13,7 @@ let me = null, cleanup = null, turn = 0;
 const go = (hash) => { if (location.hash === hash) route(); else location.hash = hash; };
 const sheet = (title, ...kids) => h("section", { class: "sheet" }, title && h("h2", {}, title), ...kids);
 const STATUS = { reading: "楽譜を読み取り中", review: "楽譜の確認待ち", failed: "楽譜を読めませんでした" };
-const greet = (title, text) => h("div", { class: "greet" }, h("img", { src: "cat.svg", alt: "", width: 300, height: 130 }), h("div", {}, h("h1", {}, title), h("p", { class: "soft" }, text)));
+const greet = (title, text) => h("div", { class: "greet" }, h("img", { src: "cat.svg", alt: "", width: 300, height: 130 }), h("div", {}, h("h1", {}, title), h("p", { class: "soft" }, text), h("a", { class: "small", href: "#/help" }, "使い方")));
 const home = (sid) => (me.role === "student" ? "#/" : `#/s/${sid}`);
 const act = (fn) => async (e) => {
   const b = e.currentTarget;
@@ -212,6 +213,17 @@ const askedSheet = () => me.requests.map((r) => {
 });
 
 // ---------- 先生・保護者の入口 ----------
+function beginSteps() {
+  if (me.role === "parent") return firstSteps([
+    { title: "お子さまのアカウントを作る", text: "この画面の「お子さまのアカウントを作る」に入力します。お子さまが自分で登録しているときは、「招待コードを使う」にお子さまのコードを入れます。" },
+    { title: "先生のクラスコードを入れる" }, { title: "曲を追加して、録音する" }]);
+  const s = me.schools.find((x) => x.classes) || me.schools[0];
+  return firstSteps([
+    { title: "教室を作る", done: !!s, text: "この画面の「教室」に、教室の名前を入れます。" },
+    { title: "クラスを作る", done: !!s?.classes, text: "教室の画面で、クラスの名前を入れます。", button: "教室を開く", href: s && `#/school/${s.id}` },
+    { title: "生徒をクラスに入れる", text: "クラスコードを生徒か保護者に伝えるか、生徒の ID で登録します。", button: "教室を開く", href: s && `#/school/${s.id}` }]);
+}
+
 async function studentsPage(live) {
   me = await get("/me");
   if (!live()) return;
@@ -232,7 +244,7 @@ async function studentsPage(live) {
   const grouped = [...groups.values()].sort((a, b) => !a.c - !b.c || (a.c && (a.c.school + a.c.name).localeCompare(b.c.school + b.c.name, "ja")));
   main.replaceChildren(h("div", { class: "head" }, greet(parent ? "お子さまの練習" : "生徒の練習", parent ? "小さな「できた」を、いっしょに見つけましょう。" : "コメントは、赤えんぴつの文字で生徒に届きます。")),
     h("div", { class: "cols" },
-      h("div", { class: "stack" }, parent && askedSheet(), !me.students.length ? sheet(null, h("p", { class: "empty" }, parent ? "お子さまのアカウントを作るか、招待コードを入力すると、ここに表示されます。" : "教室とクラスを作って、クラスコードを生徒か保護者に渡してください。クラスに入った生徒が、ここに表示されます。")) :
+      h("div", { class: "stack" }, parent && askedSheet(), !me.students.length && beginSteps(), !me.students.length ? sheet(null, h("p", { class: "empty" }, parent ? "お子さまのアカウントを作るか、招待コードを入力すると、ここに表示されます。" : "教室とクラスを作って、クラスコードを生徒か保護者に渡してください。クラスに入った生徒が、ここに表示されます。")) :
         parent ? sheet(null, h("ul", { class: "list" }, me.students.map(row))) :
           grouped.map(({ c, list }) => sheet(c ? h("a", { href: `#/class/${c.id}` }, `${c.school}　${c.name}`) : groups.size > 1 ? "クラスに入っていない生徒" : null, h("ul", { class: "list" }, list.map(row))))),
       h("div", { class: "stack" },
@@ -341,7 +353,7 @@ async function studentPage(live, id) {
       greet("わたしの練習", s.recent.some((r) => r.day === today()) ? "きょうも弾けましたね。おつかれさまでした。" : "きょうは、どの曲を弾きますか？") : h("h1", {}, `${s.name}さんの練習`)),
       h("a", { class: "btn", href: `#/s/${id}/share` }, s.manager ? "共有と設定" : "共有"), h("a", { class: "btn main", href: `#/s/${id}/add` }, "曲を追加")),
     h("div", { class: "cols" },
-      h("div", { class: "stack" }, mine && askedSheet(),
+      h("div", { class: "stack" }, mine && askedSheet(), canLog && !s.pieces.some((p) => p.count) && startSteps(s),
         sheet("練習中の曲", s.pieces.length ? [h("ul", { class: "list" }, s.pieces.map((p) => h("li", {}, h("a", { class: "item", href: `#/p/${p.id}` },
           h("div", { class: "top" }, h("b", {}, p.title), STATUS[p.status] ? h("span", { class: "tag" }, STATUS[p.status]) : p.progress && h("span", { class: "pt" }, p.progress.percent, h("small", {}, "% 仕上がり"))),
           p.status === "ready" && p.progress && strip(p.progress),
@@ -367,6 +379,16 @@ async function studentPage(live, id) {
             field("メモ", input("memo", { maxlength: 1000 })), submit("記録する")))),
         s.classes.length > 0 && sheet("教室", h("ul", { class: "list" }, s.classes.map((c) => h("li", { style: { padding: ".5rem 0" } }, h("b", {}, c.school), h("div", {}, c.name, c.note && h("span", { class: "soft" }, `（${c.note}）`)),
           h("div", { class: "small soft" }, c.teachers.length ? `担当 ${c.teachers.map((t) => `${t}先生`).join("、")}` : "担当が決まっていません"))))))));
+}
+
+function startSteps(s) {
+  const p = s.pieces.find((x) => x.status === "ready") || s.pieces[0], wait = p?.status === "reading", check = p?.status === "review";
+  return firstSteps([
+    { title: "曲を追加する", done: !!p && !check && !wait, ...(check ? { text: "楽譜を読み取りました。元の楽譜と見比べてください。", button: "読み取った楽譜を確かめる", href: `#/p/${p.id}` } :
+      wait ? { text: "楽譜を読み取っています。1 ページに 10〜40 秒ほどかかります。", button: "読み取りの様子を見る", href: `#/p/${p.id}` } :
+        { text: "楽譜の写真か PDF を取り込みます。楽譜がなければ、サンプル曲を選べます。", button: "曲を追加", href: `#/s/${s.id}/add` }) },
+    { title: "弾いて録音する", text: "「録音を始める」を押して弾き、終わったら止めます。", button: "録音する", href: p && `#/p/${p.id}/rec`, kind: "red" },
+    { title: "点数と、直すところを見る" }]);
 }
 
 async function sharePage(live, id) {
@@ -787,6 +809,7 @@ async function route() {
   const hash = location.hash || "#/";
   try {
     if (hash === "#/about") { aboutPage(); return; }
+    if (hash === "#/help") { me ??= await get("/me").catch(() => null); if (live()) { header(); helpPage(main, me?.role); } return; }
     me ??= await get("/me");
     header();
     if (needsMail() && hash !== "#/me") { mailPage(); return; }

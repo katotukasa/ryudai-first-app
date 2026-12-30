@@ -177,7 +177,7 @@ audio { width: 100% }
 table { width: 100%; border-collapse: collapse; font-size: .9rem } th { text-align: left; font-size: .82rem; color: var(--soft) }
 td, th { padding: .55rem .4rem; border-top: 1px solid var(--line); vertical-align: baseline } .wide { overflow-x: auto }
 .code { font: 700 2rem/1.3 var(--round); letter-spacing: .12em; user-select: all }
-footer { max-width: 1080px; margin: auto; padding: 0 1rem 2rem; font-size: .875rem }
+footer { display: flex; gap: 1.5rem; max-width: 1080px; margin: auto; padding: 0 1rem 2rem; font-size: .875rem }
 .cols.even { grid-template-columns: minmax(0, 1fr) }
 @media (min-width: 860px) { .cols.even { grid-template-columns: repeat(2, minmax(0, 1fr)) } }
 .busy { height: 6px; border-radius: 3px; background: var(--blue-3); overflow: hidden; margin: .75rem 0 }
@@ -250,3 +250,19 @@ body:has(.deck) #toast { bottom: auto; top: 1rem }
 .stamp-art { display: inline-block; flex: none; color: var(--red) } .stamp-art svg { display: block }
 .pressed { display: flex; align-items: center; gap: .7rem; margin: .4rem 0; font-family: var(--round); font-weight: 700; color: var(--red) } .pressed .stamp-art { transform: rotate(-7deg) }
 .stack-s { display: grid; gap: .4rem }
+
+/* 使い方 */
+.steps { margin: 0; padding: 0; list-style: none; display: grid; gap: .9rem; counter-reset: step }
+.steps li { display: grid; grid-template-columns: 2rem minmax(0, 1fr); gap: .75rem; counter-increment: step; line-height: 1.9 }
+.steps li::before { content: counter(step); display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: 50%; background: var(--blue-3); color: var(--blue); font: 700 1rem var(--round) }
+.steps .now::before { background: var(--marker); color: #3d3000 }
+.steps .done::before { content: "✓"; background: var(--blue); color: #fff }
+.steps .btn { margin-top: .4rem }
+.key-btn, .key-btn:hover { min-height: 0; margin: 0 .15rem; padding: .05rem .75rem; font-size: .85rem; cursor: default; vertical-align: baseline }
+.steps .key-btn { margin-top: 0 } .key-btn:not(.main):not(.red):hover { background: var(--sheet) } .key-btn.main:hover { background: var(--blue) } .key-btn.red:hover { background: var(--red) }
+.guides { display: grid; gap: 1.25rem; max-width: 46rem }
+.guide summary { font: 700 1.1rem var(--round); min-height: 44px; display: flex; align-items: center; justify-content: space-between; cursor: pointer; list-style: none }
+.guide summary::-webkit-details-marker { display: none } .guide summary::after { content: "＋"; color: var(--blue) } .guide[open] summary::after { content: "−" }
+.guide { padding: .6rem 1.4rem } .guide .steps { margin: .5rem 0 1rem } .guide > p { margin-bottom: .75rem }
+.guide-note { background: var(--marker); color: #3d3000; padding: .9rem 1.1rem; border-radius: 16px }
+.first > .steps { margin-bottom: 1rem }
