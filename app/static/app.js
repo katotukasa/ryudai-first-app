@@ -1,4 +1,4 @@
-import { h, get, post, put, del, form, field, radios, toast, today, day, dur, clock, signed, legend, strip, hanamaru, circle, submit, input, HAND, SKILLS } from "./ui.js";
+import { h, s, get, post, put, del, form, field, radios, toast, today, day, dur, clock, signed, legend, strip, hanamaru, circle, submit, input, HAND, SKILLS } from "./ui.js";
 import { lineChart, calendar } from "./charts.js";
 import { editPage, download, printScore, clearDrafts } from "./edit.js";
 import { scoreView, pagesView } from "./score.js";
@@ -19,8 +19,65 @@ const act = (fn) => async (e) => {
 
 function header() {
   bar.replaceChildren(...(me ? [h("nav", {}, h("a", { class: "brand", href: "#/" }, h("img", { src: "icon.svg", alt: "", width: 32, height: 32 }), "ピアノート"),
-    h("a", { href: "#/me" }, me.name),
+    bell, h("a", { href: "#/me" }, me.name),
     h("button", { type: "button", onclick: act(async () => { await post("/logout"); clearDrafts(); me = null; go("#/"); }) }, "ログアウト"))] : []));
+}
+
+// ---------- お知らせ ----------
+const who = (n) => `${n.name}${{ teacher: "先生", parent: "さん（保護者）", student: "さん" }[n.role]}`;
+const strips = document.getElementById("news"), pageTitle = document.title;
+const badge = h("b", { hidden: true }), bell = h("a", { class: "bell", href: "#/news", "aria-label": "お知らせ" },
+  s("svg", { viewBox: "0 0 24 24", width: 24, height: 24, "aria-hidden": "true", fill: "none", stroke: "currentColor", "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round" },
+    s("path", { d: "M6 16V11a6 6 0 0 1 12 0v5l1.500 2h-15zM10 20.500a2.200 2.200 0 0 0 4 0" })), badge);
+let told = 0, active = Date.now(), asked = 0;
+async function checkNews() {
+  if (!me) { strips.replaceChildren(); document.title = pageTitle; told = 0; return; }
+  const mine = me;
+  asked = Date.now();
+  const n = await get("/news").catch(() => null);
+  if (!n || me?.id !== mine.id) return;
+  badge.hidden = !n.count;
+  badge.textContent = n.count > 99 ? "99+" : n.count;
+  bell.setAttribute("aria-label", n.count ? `お知らせ ${n.count} 件` : "お知らせ");
+  document.title = (n.count ? `(${n.count}) ` : "") + pageTitle;
+  const top = n.items[0];
+  if (!top || location.hash === "#/news") strips.replaceChildren();
+  else if (top.id > told) strips.replaceChildren(h("div", { class: "in" }, h("p", {}, h("b", {}, `${who(top)}からコメントが届きました`), h("span", {}, top.body)),
+    h("a", { class: "btn red", href: `#/t/${top.practice_id}` }, "見る"), h("button", { class: "link", type: "button", onclick: () => strips.replaceChildren() }, "閉じる")));
+  told = Math.max(told, top?.id || 0);
+}
+// 画面を見ている間だけ、1 分ごとに確かめる。10 分さわっていなければ休む
+for (const e of ["pointerdown", "keydown", "scroll"]) addEventListener(e, () => { const rest = Date.now() - active > 6e5; active = Date.now(); if (rest) checkNews(); }, { passive: true, capture: true });
+const due = () => me && !document.hidden && Date.now() - asked > 55000;
+setInterval(() => { if (due() && Date.now() - active < 6e5) checkNews(); }, 10000);
+document.addEventListener("visibilitychange", () => { if (due()) { active = Date.now(); checkNews(); } });
+
+async function newsPage(live) {
+  const n = await get("/news");
+  if (!live()) return;
+  main.replaceChildren(h("div", { class: "head" }, h("div", {}, h("a", { class: "back", href: "#/" }, "最初の画面に戻る"), h("h1", {}, "お知らせ")),
+    n.count > 0 && h("button", { class: "btn", type: "button", onclick: act(async () => { await post("/news/read"); await checkNews(); route(); }) }, "すべて読んだことにする")),
+    h("div", { class: "stack" }, sheet(n.count ? `新しいコメント ${n.count} 件` : null, n.items.length ? h("ul", { class: "list" }, n.items.map((x) => h("li", {}, h("a", { class: "item", href: `#/t/${x.practice_id}` },
+      h("div", { class: "top" }, h("b", {}, who(x)), h("span", { class: "small soft" }, new Date(x.created).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }))),
+      h("div", { class: "small soft" }, [me.role !== "student" && `${x.student}さん`, x.title || "練習の記録", x.measure != null && `${x.measure}小節`].filter(Boolean).join("　")),
+      h("div", { class: "said" }, x.body))))) : h("p", { class: "empty" }, "新しいコメントはありません。")),
+      mailSheet(() => route())));
+}
+
+// 通知先のメールアドレス。先生は対象外、子どものアカウントの分は保護者に届く
+function mailSheet(done) {
+  if (!me.mail || me.role === "teacher") return "";
+  if (me.managed) return sheet("メールでの通知", h("p", {}, "先生のコメントは、保護者のメールアドレスに届きます。"));
+  const again = async () => { me = await get("/me"); done(); };
+  const off = (label) => h("button", { class: "link", type: "button", onclick: act(async () => { await del("/me/email"); toast("通知先を外しました。"); await again(); }) }, label);
+  const ask = () => form({}, async (f) => { await post("/me/email", { email: f.get("email") }); toast("確認コードを送りました。"); await again(); },
+    field("メールアドレス", input("email", { type: "email", required: true, maxlength: 254, autocomplete: "email" }), "確認コードを送ります。通知のほかには使いません"), submit("確認コードを送る"));
+  if (me.email_new) return sheet("メールでの通知", form({}, async (f) => { await post("/me/email/verify", { code: f.get("code") }); toast("メールで通知します。"); await again(); },
+    h("p", {}, `${me.email_new} に送った 6 けたの確認コードを入力してください。届かないときは、迷惑メールも確かめてください。`),
+    field("確認コード", input("code", { required: true, inputmode: "numeric", autocomplete: "one-time-code", maxlength: 7 })), submit("確認する")), h("p", {}, off("やめる")));
+  if (me.email) return sheet("メールでの通知", h("p", {}, `先生のコメントを ${me.email} に送ります。`), h("p", { class: "small soft" }, "書かれてから 2 分ほど待って、まとめて送ります。先にアプリで読んだものは送りません。"),
+    h("details", {}, h("summary", {}, "アドレスを変える"), ask()), h("p", {}, off("メールでの通知を止める")));
+  return sheet("メールでの通知", h("p", {}, "先生のコメントが届いたら、メールでもお知らせします。"), ask());
 }
 
 // 再設定コードは一度しか見せられないので、控えたことを確かめてから進む
@@ -407,8 +464,10 @@ async function editPiece(live, id) {
 async function accountPage(live) {
   const kids = me.role === "parent";
   const pw = () => field("今のパスワード", input("password", { type: "password", required: true, autocomplete: "current-password" }));
+  me = await get("/me");
+  if (!live()) return;
   main.replaceChildren(h("div", { class: "head" }, h("div", {}, h("a", { class: "back", href: "#/" }, "最初の画面に戻る"), h("h1", {}, me.name), h("p", { class: "soft" }, `ログイン ID ${me.login}`))),
-    h("div", { class: "cols even" },
+    h("div", { class: "cols even" }, mailSheet(() => route()),
       sheet("再設定コードを作り直す", form({}, async (f) => showRecovery((await post("/me/recovery", { password: f.get("password") })).recovery),
         h("p", {}, "控えたコードをなくしたときに使います。前のコードは使えなくなります。"), pw(), submit("作り直す"))),
       sheet("アカウントを削除", form({}, async (f) => { await post("/me/delete", { password: f.get("password") }); me = null; toast("アカウントを削除しました。"); go("#/"); },
@@ -421,7 +480,7 @@ function aboutPage() {
   main.replaceChildren(h("div", { class: "head" }, h("h1", {}, "このアプリについて")), h("div", { class: "stack" },
     sheet("録音と楽譜の扱い", h("ul", { class: "tips" }, ["録音、楽譜、記録を見られるのは、本人と、共有した先生・保護者、入っているクラスの担当の先生だけです。同じクラスの生徒どうしは見えません。サーバーの管理者は、保守のために技術的には見ることができます。",
       "楽譜の写真に含まれる撮影場所などの情報は、保存する前に取り除きます。", "曲や練習を削除すると、録音と楽譜のファイルも消えます。アカウントを削除すると、その人の記録がすべて消えます。障害に備えたバックアップがある場合は、7 日以内にそこからも消えます。",
-      "ログインを保つための Cookie だけを使います。広告や行動の追跡はありません。"].map((t) => h("li", {}, t)))),
+      "通知用のメールアドレスは任意です。先生のコメントを知らせるためだけに使い、アドレスを外すとすぐに消えます。", "ログインを保つための Cookie だけを使います。広告や行動の追跡はありません。"].map((t) => h("li", {}, t)))),
     sheet("使っているソフトウェア", h("ul", { class: "tips" },
       h("li", {}, "楽譜の読み取り: Uses homr (", link("https://github.com/liebharc/homr", "https://github.com/liebharc/homr"), "), licensed under AGPL-3.0"),
       h("li", {}, "読み取りの学習済みモデル: homr model weights by the homr contributors, ", link("CC BY-SA 4.0", "https://creativecommons.org/licenses/by-sa/4.0/")),
@@ -581,7 +640,7 @@ async function takePage(live, id) {
 const routes = [
   [/^#\/s\/(\d+)$/, studentPage], [/^#\/s\/(\d+)\/share$/, sharePage], [/^#\/s\/(\d+)\/add$/, addPage],
   [/^#\/school\/(\d+)$/, schoolPage], [/^#\/class\/(\d+)$/, classPage],
-  [/^#\/p\/(\d+)$/, piecePage], [/^#\/p\/(\d+)\/check$/, checkPage], [/^#\/p\/(\d+)\/edit$/, editPiece], [/^#\/me$/, accountPage], [/^#\/p\/(\d+)\/rec$/, recordPage], [/^#\/t\/(\d+)$/, takePage],
+  [/^#\/p\/(\d+)$/, piecePage], [/^#\/p\/(\d+)\/check$/, checkPage], [/^#\/p\/(\d+)\/edit$/, editPiece], [/^#\/me$/, accountPage], [/^#\/news$/, newsPage], [/^#\/p\/(\d+)\/rec$/, recordPage], [/^#\/t\/(\d+)$/, takePage],
 ];
 let last = "";
 async function route() {
@@ -602,6 +661,7 @@ async function route() {
     if (e.status === 401) { me = null; header(); await gate(live); }
     else main.replaceChildren(h("section", { class: "sheet" }, h("h1", {}, "開けませんでした"), h("p", {}, e.message), h("p", {}, h("a", { href: "#/" }, "最初の画面へ"))));
   }
+  if (live()) checkNews();
   if (live() && hash !== last) { last = hash; scrollTo(0, 0); main.focus({ preventScroll: true }); }
 }
 addEventListener("hashchange", route);

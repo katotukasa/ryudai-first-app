@@ -22,6 +22,14 @@ main:focus-visible { outline: none; box-shadow: none }
 #bar nav { max-width: 1080px; margin: auto; padding: .4rem 1rem; display: flex; gap: 1rem; align-items: center }
 #bar a, #bar button { color: var(--ink); background: none; border: 0; font: inherit; font-size: .9rem; text-decoration: none; padding: .5rem 0; cursor: pointer; min-height: 44px }
 #bar .brand { color: var(--blue); font: 700 1.1rem var(--round); margin-right: auto; display: flex; align-items: center; gap: .5rem }
+#bar .bell { position: relative; display: flex; align-items: center; min-width: 44px; justify-content: center }
+.bell b { position: absolute; top: 4px; left: 24px; min-width: 20px; padding: 0 5px; border-radius: 999px; background: var(--red); color: #fff; font-size: .75rem; line-height: 20px; text-align: center }
+#news .in { max-width: 1080px; margin: auto; padding: .75rem 1rem; display: flex; gap: .75rem 1rem; align-items: center }
+#news:not(:empty) { background: var(--red-3) }
+#news p { flex: 1; min-width: 0 } #news p b { color: var(--red); display: block; font-family: var(--round) }
+#news p span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .9rem }
+#news .btn, #news .link { flex: none }
+.said { overflow-wrap: anywhere; color: var(--red) }
 main { max-width: 1080px; margin: auto; padding: 1.5rem 1rem 5rem }
 .head { display: flex; flex-wrap: wrap; gap: .75rem 1.25rem; align-items: end; margin-bottom: 1.5rem }
 .head > div:first-child { flex: 1 1 16rem; min-width: 0 }

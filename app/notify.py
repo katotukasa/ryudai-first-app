@@ -1,0 +1,109 @@
+"""先生のコメントをメールで知らせる。
+
+送るものは outbox にためておき、少し待ってから送る。続けて書いたコメントは 1 通にまとまり、
+待っている間にアプリで読まれたものは送らない。サーバーが止まっても、次に動いたときに続きを送る。
+実際の送信は cloudflare/worker.js に頼む（MAIL=1 のときだけ働く）。
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import threading
+import time
+
+from . import db, remote
+
+WAIT, TRIES = 120, 5
+
+
+def on() -> bool:
+    return os.environ.get("MAIL") == "1" and remote.on()
+
+
+def one_line(text: str) -> str:
+    return " ".join(text.split())
+
+
+def send(to: str, subject: str, text: str) -> None:
+    """失敗したら OSError。二重に届かないよう、ここではやり直さない。"""
+    status = remote._call("POST", "/mail", json.dumps({"to": to, "subject": one_line(subject), "text": text}).encode(), tries=1)[0]
+    if status != 200:
+        raise OSError("メールを送れませんでした。")
+
+
+def queue(con, practice_id: int, author, comment_id: int, origin: str) -> None:
+    """先生が書いたコメントを、生徒本人と保護者あての送信待ちに入れる。"""
+    if author["role"] != "teacher" or not on():
+        return
+    con.execute(
+        "INSERT INTO outbox(user_id,practice_id,since,due,origin) "
+        "SELECT u.id,p.id,:c,:due,:origin FROM practices p JOIN users u ON u.email IS NOT NULL AND "
+        "(u.id=p.student_id OR u.id IN (SELECT viewer_id FROM links WHERE student_id=p.student_id AND kind='parent')) "
+        "WHERE p.id=:p ON CONFLICT DO UPDATE SET due=excluded.due,tries=0",
+        {"p": practice_id, "c": comment_id, "due": time.time() + WAIT, "origin": origin})
+
+
+def compose(con, job) -> tuple[str, str, str] | None:
+    """送る時点の内容で本文を作る。読み終わっている、見る権利がなくなった、などのときは None。"""
+    u = con.execute("SELECT * FROM users WHERE id=?", (job["user_id"],)).fetchone()
+    p = con.execute("SELECT p.student_id,p.day,s.name student,pc.title,pc.meta FROM practices p JOIN users s ON s.id=p.student_id "
+                    "LEFT JOIN pieces pc ON pc.id=p.piece_id WHERE p.id=?", (job["practice_id"],)).fetchone()
+    if not u["email"] or u["id"] != p["student_id"] and not con.execute(
+            "SELECT 1 FROM viewers WHERE student_id=? AND viewer_id=?", (p["student_id"], u["id"])).fetchone():
+        return None
+    rows = con.execute(
+        "SELECT c.measure,c.body,a.name FROM comments c JOIN users a ON a.id=c.user_id WHERE c.practice_id=:p AND c.id>=:since "
+        "AND a.role='teacher' AND c.id>COALESCE((SELECT comment_id FROM seen WHERE user_id=:u AND practice_id=:p),0) ORDER BY c.id",
+        {"p": job["practice_id"], "since": job["since"], "u": u["id"]}).fetchall()
+    if not rows:
+        return None
+    numbers = json.loads(p["meta"])["numbers"] if p["meta"] and any(r["measure"] is not None for r in rows) else []
+    names = "、".join(dict.fromkeys(f"{one_line(r['name'])}先生" for r in rows))
+    lines = [f"{u['name']}さん", "", f"{names}から、{p['student']}さんの「{p['title'] or '練習の記録'}」（{int(p['day'][5:7])}月{int(p['day'][8:])}日の練習）にコメントが届きました。", ""]
+    for r in rows:
+        lines += [f"{numbers[r['measure']]}小節" if r["measure"] is not None else "演奏全体", r["body"], ""]
+    lines += ["楽譜と録音はこちらで見られます。", f"{job['origin']}/#/t/{job['practice_id']}", "",
+              "―", "このメールは、ピアノートに通知先として登録されたアドレスにお送りしています。",
+              f"通知を止めるには、次の画面でアドレスを外してください。 {job['origin']}/#/me"]
+    return u["email"], f"{names}からコメントが届きました（ピアノート）", "\n".join(lines)
+
+
+def run_due(now: float | None = None) -> None:
+    now = time.time() if now is None else now
+    con = db.connect()
+    try:
+        for job in con.execute("SELECT * FROM outbox WHERE due<=? ORDER BY due LIMIT 50", (now,)).fetchall():
+            key = (job["user_id"], job["practice_id"], job["due"])
+            upto = con.execute("SELECT COALESCE(MAX(id),0) n FROM comments WHERE practice_id=?", (job["practice_id"],)).fetchone()["n"]
+            mail = compose(con, job)
+            try:
+                if mail:
+                    send(*mail)
+            except OSError as e:
+                print(e, file=sys.stderr, flush=True)
+                if job["tries"] + 1 < TRIES:
+                    con.execute("UPDATE outbox SET tries=tries+1,due=? WHERE user_id=? AND practice_id=? AND due=?",
+                                (now + 60 * 4 ** job["tries"], *key))
+                    con.commit()
+                    continue
+            # 送っている間に新しいコメントが来ていたら（due が変わる）、それは残す
+            con.execute("DELETE FROM outbox WHERE user_id=? AND practice_id=? AND due=?", key)
+            if mail:
+                con.execute("UPDATE outbox SET since=? WHERE user_id=? AND practice_id=?", (upto + 1, *key[:2]))
+            con.commit()
+    finally:
+        con.close()
+
+
+def start() -> None:
+    def loop():
+        while True:
+            time.sleep(10)
+            try:
+                run_due()
+            except Exception as e:  # 通知の失敗でアプリを止めない
+                print("通知:", repr(e), file=sys.stderr, flush=True)
+
+    if on():
+        threading.Thread(target=loop, daemon=True).start()

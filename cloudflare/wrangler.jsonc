@@ -18,6 +18,8 @@
   "durable_objects": { "bindings": [{ "name": "PIANO", "class_name": "Piano" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Piano"] }],
   "r2_buckets": [{ "binding": "STORE", "bucket_name": "piano-note" }],
+  // 差出人は秘密情報 MAIL_FROM で渡す。なければメールの通知は出ない
+  "send_email": [{ "name": "EMAIL" }],
   "triggers": { "crons": ["23 18 * * *"] },
   "observability": { "enabled": true }
 }

@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, StringConstraints
 
-from . import analysis, db, growth, omr, remote, score as sc
+from . import analysis, db, growth, notify, omr, remote, score as sc
 
 HERE = Path(__file__).resolve().parent
 COOKIE, SESSION_DAYS, INVITE_DAYS = "session", 60, 7
@@ -34,6 +34,7 @@ SAMPLES = ("twinkle", "ode", "minuet")
 async def lifespan(_):
     db.init()
     omr.resume()
+    notify.start()
     yield
     if remote.on():
         remote.flush(db.data_dir() / "app.db")
@@ -187,7 +188,7 @@ def health(con: DB):
 
 @app.get("/api/config")
 def config():
-    return {"signup_code": bool(os.environ.get("SIGNUP_CODE"))}
+    return {"signup_code": bool(os.environ.get("SIGNUP_CODE")), "mail": notify.on()}
 
 
 @app.post("/api/register")
@@ -410,7 +411,82 @@ def me(user: User, con: DB):
         "SELECT s.id,s.name,s.owner_id=t.user_id owner,(SELECT COUNT(*) FROM classes WHERE school_id=s.id) classes "
         "FROM staff t JOIN schools s ON s.id=t.school_id WHERE t.user_id=? ORDER BY s.name", (user["id"],))]
     return {"id": user["id"], "name": user["name"], "role": user["role"], "login": user["login"],
+            "managed": user["managed_by"] is not None, "mail": notify.on(), "email": user["email"],
+            "email_new": user["email_new"] if (user["email_expires"] or 0) > time.time() else None,
             "students": students, "schools": schools}
+
+
+class EmailBody(BaseModel):
+    email: Annotated[str, StringConstraints(strip_whitespace=True, max_length=254,
+                                            pattern=r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~\-]+@[A-Za-z0-9\-]+(\.[A-Za-z0-9\-]+)+$")]
+
+
+class EmailCode(BaseModel):
+    code: Annotated[str, StringConstraints(max_length=20)]
+
+
+@app.post("/api/me/email")
+def set_email(body: EmailBody, user: User, con: DB):
+    """通知先の候補に確認コードを送る。コードを入力するまでは、通知先にしない。"""
+    if not notify.on():
+        raise HTTPException(400, "メールの通知は、まだ使えません。")
+    if user["managed_by"]:
+        raise HTTPException(403, "このアカウントへのコメントは、保護者のメールアドレスに届きます。")
+    throttle(f"mail:{user['id']}", 5, 3600)
+    throttle(f"mailto:{body.email.lower()}", 3, 3600)
+    throttle("mail-all", 200, 86400)
+    code = "".join(secrets.choice("0123456789") for _ in range(6))
+    try:
+        notify.send(body.email, "確認コード（ピアノート）",
+                    f"確認コード: {code}\n\nピアノートの画面に、30 分以内に入力してください。\n"
+                    "心当たりがないときは、このメールを捨ててください。入力しなければ、何も届きません。")
+    except OSError:
+        raise HTTPException(502, "確認のメールを送れませんでした。アドレスを確かめて、少し待ってからもう一度お試しください。") from None
+    con.execute("UPDATE users SET email_new=?,email_code=?,email_expires=? WHERE id=?",
+                (body.email, token_hash(f"{user['id']}:{code}"), time.time() + 1800, user["id"]))
+    return {"ok": True}
+
+
+@app.post("/api/me/email/verify")
+def verify_email(body: EmailCode, user: User, con: DB):
+    throttle(f"mailcode:{user['id']}", 8, 1800)
+    code = token_hash(f"{user['id']}:{''.join(c for c in body.code if c.isdigit())}")
+    if not user["email_code"] or user["email_expires"] < time.time() or not hmac.compare_digest(code, user["email_code"]):
+        raise HTTPException(400, "確認コードが違うか、期限が切れています。")
+    con.execute("UPDATE users SET email=email_new,email_new=NULL,email_code=NULL,email_expires=NULL WHERE id=?", (user["id"],))
+    return {"ok": True}
+
+
+@app.delete("/api/me/email")
+def drop_email(user: User, con: DB):
+    con.execute("UPDATE users SET email=NULL,email_new=NULL,email_code=NULL,email_expires=NULL WHERE id=?", (user["id"],))
+    con.execute("DELETE FROM outbox WHERE user_id=?", (user["id"],))
+    return {"ok": True}
+
+
+# 自分が見られる練習についた、ほかの人のまだ読んでいないコメント
+NEWS = ("FROM comments c JOIN practices p ON p.id=c.practice_id WHERE c.user_id<>:me AND (p.student_id=:me OR p.student_id IN "
+        "(SELECT student_id FROM viewers WHERE viewer_id=:me)) AND c.id>COALESCE((SELECT comment_id FROM seen "
+        "WHERE user_id=:me AND practice_id=p.id),0)")
+
+
+@app.get("/api/news")
+def news(user: User, con: DB):
+    items = []
+    for r in con.execute("SELECT x.*,u.name,u.role,s.name student,pc.title,pc.meta FROM (SELECT c.id,c.practice_id,c.user_id,"
+                         f"c.measure,c.body,c.created,p.student_id,p.piece_id {NEWS} ORDER BY c.id DESC LIMIT 50) x "
+                         "JOIN users u ON u.id=x.user_id JOIN users s ON s.id=x.student_id "
+                         "LEFT JOIN pieces pc ON pc.id=x.piece_id ORDER BY x.id DESC", {"me": user["id"]}):
+        items.append({**{k: r[k] for k in ("id", "practice_id", "name", "role", "student", "title", "created")}, "body": r["body"][:200],
+                      "measure": json.loads(r["meta"])["numbers"][r["measure"]] if r["measure"] is not None and r["meta"] else None})
+    return {"count": con.execute(f"SELECT COUNT(*) n {NEWS}", {"me": user["id"]}).fetchone()["n"], "items": items}
+
+
+@app.post("/api/news/read")
+def read_news(user: User, con: DB):
+    con.execute(f"INSERT INTO seen SELECT :me,p.id,MAX(c.id) {NEWS} GROUP BY p.id "
+                "ON CONFLICT DO UPDATE SET comment_id=excluded.comment_id", {"me": user["id"]})
+    return {"ok": True}
 
 
 @app.post("/api/children")
@@ -1031,14 +1107,16 @@ class CommentBody(BaseModel):
 
 
 @app.post("/api/practices/{practice_id}/comments")
-def comment(practice_id: int, body: CommentBody, user: User, con: DB):
+def comment(practice_id: int, body: CommentBody, request: Request, user: User, con: DB):
     row, _ = practice_of(con, user, practice_id)
     if body.measure is not None:
         p = con.execute("SELECT meta FROM pieces WHERE id=?", (row["piece_id"],)).fetchone()
         if not p or not 0 <= body.measure < json.loads(p["meta"])["measures"]:
             raise HTTPException(422, "小節を確認してください。")
-    con.execute("INSERT INTO comments(practice_id,user_id,measure,body,created) VALUES(?,?,?,?,?)",
-                (practice_id, user["id"], body.measure, body.body, now_iso()))
+    cid = con.execute("INSERT INTO comments(practice_id,user_id,measure,body,created) VALUES(?,?,?,?,?)",
+                      (practice_id, user["id"], body.measure, body.body, now_iso())).lastrowid
+    # この見出しは Worker が必ず付け直す
+    notify.queue(con, practice_id, user, cid, request.headers.get("x-app-origin") or str(request.base_url).rstrip("/"))
     return {"ok": True}
 
 

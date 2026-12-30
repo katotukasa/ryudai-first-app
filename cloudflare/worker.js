@@ -51,6 +51,16 @@ async function store(req, env) {
     if (req.method === "PUT") return reply(null, 200, (await bucket.put(key, body())).etag);
     if (req.method === "DELETE") { await bucket.delete(key); return reply(null); }
   }
+  if (pathname === "/mail" && req.method === "POST") {
+    const { to, subject, text } = await req.json();
+    try {
+      await env.EMAIL.send({ to, from: { email: env.MAIL_FROM, name: "ピアノート" }, subject, text });
+      return reply(null);
+    } catch (e) {
+      console.error("メール", e.code, e.message);
+      return reply(e.code || "", 502);
+    }
+  }
   return reply(null, 400);
 }
 
@@ -63,6 +73,7 @@ export class Piano extends Container {
     STORE_URL: "http://store.internal",
     // 登録コードを決めるまでは、だれも登録できない
     SIGNUP_CODE: this.env.SIGNUP_CODE || crypto.randomUUID(),
+    MAIL: this.env.MAIL_FROM ? "1" : "",
   };
 
   // 既定では、8 秒以内にアプリが応答しないと、起動待ちから戻らなくなることがある
@@ -93,6 +104,7 @@ export default {
     const headers = new Headers(req.headers);
     headers.set("X-Forwarded-For", req.headers.get("CF-Connecting-IP") || "");
     headers.set("X-Forwarded-Proto", "https");
+    headers.set("X-App-Origin", url.origin);
     try {
       const res = await getContainer(env.PIANO).fetch(new Request(req, { headers }));
       // コンテナの起動に失敗したときは、アプリの JSON ではない文が返る

@@ -12,7 +12,9 @@ CREATE TABLE IF NOT EXISTS users(
   id INTEGER PRIMARY KEY, login TEXT NOT NULL UNIQUE COLLATE NOCASE, name TEXT NOT NULL,
   role TEXT NOT NULL CHECK(role IN ('student','teacher','parent')), pw TEXT NOT NULL,
   managed_by INTEGER REFERENCES users(id),   -- 子どものアカウントを作った保護者
-  recovery TEXT);                            -- パスワード再設定用コードのハッシュ
+  recovery TEXT,                             -- パスワード再設定用コードのハッシュ
+  email TEXT,                                -- 確認の済んだ通知先
+  email_new TEXT, email_code TEXT, email_expires REAL);   -- 確認待ちの通知先
 CREATE TABLE IF NOT EXISTS sessions(
   token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   expires REAL NOT NULL);
@@ -66,6 +68,11 @@ CREATE TABLE IF NOT EXISTS class_teachers(
 CREATE TABLE IF NOT EXISTS class_students(
   class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
   student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, PRIMARY KEY(class_id, student_id));
+CREATE TABLE IF NOT EXISTS outbox(           -- 送信待ちのメール（app/notify.py）
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  practice_id INTEGER NOT NULL REFERENCES practices(id) ON DELETE CASCADE,
+  since INTEGER NOT NULL, due REAL NOT NULL, tries INTEGER NOT NULL DEFAULT 0, origin TEXT NOT NULL,
+  PRIMARY KEY(user_id, practice_id));
 CREATE INDEX IF NOT EXISTS class_students_by_student ON class_students(student_id);
 -- 生徒の記録を見られる人: 直接つながった人と、生徒が入っているクラスの担当の先生
 CREATE VIEW IF NOT EXISTS viewers AS
@@ -97,6 +104,9 @@ def _upgrade(con) -> None:
 
     if "recovery" not in columns("users"):
         con.execute("ALTER TABLE users ADD COLUMN recovery TEXT")
+    if "email" not in columns("users"):
+        for c in ("email TEXT", "email_new TEXT", "email_code TEXT", "email_expires REAL"):
+            con.execute(f"ALTER TABLE users ADD COLUMN {c}")
     if "sources" not in columns("pieces"):
         con.execute("ALTER TABLE pieces ADD COLUMN sources TEXT NOT NULL DEFAULT '[]'")
         con.execute("ALTER TABLE pieces ADD COLUMN status TEXT NOT NULL DEFAULT 'ready'")
