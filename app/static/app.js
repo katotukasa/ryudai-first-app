@@ -5,6 +5,7 @@ import { waveView, player, span } from "./wave.js";
 import { stamp, stampName, stampPicker } from "./stamps.js";
 import { calendarPage, nextPlans } from "./plan.js";
 import { scoreView, pagesView } from "./score.js";
+import { metronome } from "./metronome.js";
 import { helpPage, firstSteps } from "./help.js";
 import { record, fileToWav, MAX_SECONDS } from "./recorder.js";
 
@@ -463,7 +464,8 @@ async function piecePage(live, id) {
       rows.length ? lineChart(rows, names[metric]) : h("p", { class: "empty" }, "この項目の点はまだありません。"));
   };
   if (graded.length) draw();
-  const tr = p.trend;
+  const tr = p.trend, canMetro = p.status !== "reading", metro = canMetro && metronome(p);
+  if (metro) cleanup = metro.close;
   main.replaceChildren(
     h("div", { class: "head" }, h("div", {}, h("a", { class: "back", href: home(p.student_id) }, "曲の一覧に戻る"), h("h1", {}, p.title), p.composer && h("p", { class: "soft" }, p.composer)),
       can && h("a", { class: "btn red", href: `#/p/${id}/rec` }, "録音する")),
@@ -475,6 +477,7 @@ async function piecePage(live, id) {
           h("a", { class: "btn", href: `#/s/${p.student_id}/add` }, "撮り直して追加する"))),
       p.progress && h("section", { class: "sheet" }, h("div", { class: "item" }, h("div", { class: "top" }, h("h2", {}, `${p.progress.total} 小節のうち ${p.progress.mastered} 小節が仕上がり`), h("span", { class: "pt" }, p.progress.percent, h("small", {}, "%"))), strip(p.progress), legend()),
         h("p", { class: "small soft" }, "それぞれの小節の、いちばん新しい出来です。両手の曲は、両手で弾いて 85 点以上になると仕上がりです。")),
+      canMetro && sheet("メトロノーム", metro.el),
       scoreView(p, { values: p.progress?.measures }).el,
       tr && sheet("成長の記録", h("p", { class: "week" }, tr.level), h("p", {}, tr.text), h("p", { class: "small soft" }, `${HAND[tr.hand]}の録音で、弾き始めの頃と最近を比べています。`)),
       graded.length > 0 && sheet("点数の推移", chartBox),
@@ -595,6 +598,9 @@ async function recordPage(live, id) {
   const file = input("file", { type: "file", accept: "audio/*,video/mp4,.m4a,.mp3,.wav" });
   const player = h("audio", { controls: true, hidden: true });
   const send = h("button", { class: "btn main big", type: "button", hidden: true }, xml ? "採点する" : "保存する");
+  const metro = metronome(p);
+  const beat = radios("録音するとき", "metro", [["off", "鳴らさない"], ["count", "はじめに 1 小節だけ"], ["on", "ずっと鳴らす"]], "off");
+  const beatMode = () => beat.querySelector(":checked").value;
   let rec = null, take = null, url = null, busy = false;
   const ready = (t) => {
     take = t;
@@ -609,6 +615,7 @@ async function recordPage(live, id) {
     if (!rec) return;
     const r = rec;
     rec = null;
+    metro.stop();
     lv.style.transform = "";
     start.disabled = true;
     try { ready(await r.stop()); } catch (e) { err.textContent = e.message; } finally { start.disabled = false; file.disabled = false; }
@@ -617,6 +624,8 @@ async function recordPage(live, id) {
     if (rec) return stop();
     err.textContent = msg.textContent = "";
     start.disabled = true;
+    metro.stop();
+    if (beatMode() !== "off") metro.ready();
     try {
       const r = await record((peak, sec) => {
         time.textContent = clock(sec);
@@ -629,7 +638,13 @@ async function recordPage(live, id) {
       player.hidden = send.hidden = true;
       file.disabled = true;
       start.textContent = "録音を止める";
-      msg.textContent = "録音しています。途中で止めても、弾いた所まで採点します。";
+      const go = "録音しています。途中で止めても、弾いた所まで採点します。";
+      msg.textContent = go;
+      if (beatMode() === "on") metro.start();
+      if (beatMode() === "count") {
+        msg.textContent = `${metro.beats()} つ数えたら、弾き始めてください。`;
+        metro.start(1, () => { msg.textContent = go; });
+      }
     } catch (e) { err.textContent = e.message; } finally { start.disabled = false; }
   };
   file.onchange = async () => {
@@ -650,14 +665,15 @@ async function recordPage(live, id) {
     catch (e) { msg.textContent = ""; err.textContent = e.message; }
     finally { busy = send.disabled = start.disabled = false; }
   };
-  cleanup = () => { rec?.cancel(); if (url) URL.revokeObjectURL(url); };
+  cleanup = () => { rec?.cancel(); metro.close(); if (url) URL.revokeObjectURL(url); };
   main.replaceChildren(h("div", { class: "head" }, h("div", {}, h("a", { class: "back", href: `#/p/${id}` }, "曲に戻る"), h("h1", {}, `${p.title}を録音`))),
     h("div", { class: "cols" }, h("div", { class: "stack" },
       h("section", { class: "sheet rec" }, time, h("div", { class: "meter", "aria-hidden": "true" }, lv), start, msg, player, send, err),
+      sheet("メトロノーム", beat, h("p", { class: "small soft", style: { margin: ".5rem 0 1rem" } }, "録音に音が入っても、点数には響きません。イヤホンを使うと、演奏だけをきれいに残せます。"), metro.el),
       scoreView(p).el),
       h("div", { class: "stack" }, sheet(xml ? "どこを弾くか" : "メモ", opts),
         sheet("録音ファイルを使う", field("音声ファイル", file, "スマートフォンなどで録った音声も使えます")),
-        sheet("きれいに採点するコツ", h("ul", { class: "tips" }, ["端末をピアノから 1 m ほど離して置く", "メトロノームやテレビの音は止める", "録音を始めて、1 秒ほど待ってから弾く"].map((t) => h("li", {}, t)))))));
+        sheet("きれいに採点するコツ", h("ul", { class: "tips" }, ["端末をピアノから 1 m ほど離して置く", "テレビや、ほかの機器のメトロノームの音は止める", "録音を始めて、1 秒ほど待ってから弾く"].map((t) => h("li", {}, t)))))));
 }
 
 // ---------- 1 回の練習 ----------

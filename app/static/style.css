@@ -266,3 +266,16 @@ body:has(.deck) #toast { bottom: auto; top: 1rem }
 .guide { padding: .6rem 1.4rem } .guide .steps { margin: .5rem 0 1rem } .guide > p { margin-bottom: .75rem }
 .guide-note { background: var(--marker); color: #3d3000; padding: .9rem 1.1rem; border-radius: 16px }
 .first > .steps { margin-bottom: 1rem }
+
+/* メトロノーム */
+.metro { display: grid; gap: .9rem; max-width: 24rem }
+.pace { display: flex; align-items: center; justify-content: space-between; gap: .5rem }
+.pace .btn { min-width: 52px; min-height: 52px; padding: 0; font-size: 1.4rem }
+.pace label { display: flex; align-items: center; gap: .2rem; font: 700 1.8rem var(--round) }
+.pace input { width: 6rem; text-align: center; font: inherit }
+.metro [type=range] { width: 100%; min-height: 32px; padding: 0; accent-color: var(--blue) }
+.metro select { width: auto }
+.metro label.row { display: flex; gap: .5rem }
+.beats { display: flex; flex-wrap: wrap; gap: .6rem; justify-content: center }
+.beats i { width: 20px; height: 20px; border-radius: 50%; background: var(--blue-3) } .beats i:first-child { width: 26px; height: 26px; margin: -3px }
+.beats i.on { background: var(--blue) } .beats i.on:first-child { background: var(--red) }
