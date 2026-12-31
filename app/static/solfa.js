@@ -1,46 +1,31 @@
 // 楽譜に「ドレミ」をふる。歌詞として楽譜に足してから描くので、文字の分だけ段や音符の間が広がり、重ならない
 import { s } from "./ui.js";
+import { NAMES, kid, parse, readNotes } from "./notes.js";
 
-const NAMES = { C: "ド", D: "レ", E: "ミ", F: "ファ", G: "ソ", A: "ラ", B: "シ" };
 const PLAIN = "\u200b", RAISED = "\u2060"; // 描いたあとで見分けるための、見えない印。RAISED は半音変わる音
 const KEY = "solfa";
 
 export const solfaOn = () => { try { return localStorage.getItem(KEY) !== "off"; } catch { return true; } };
 export const setSolfa = (on) => { try { localStorage.setItem(KEY, on ? "on" : "off"); } catch { /* 覚えられなくても、その場では切り替わる */ } };
 
-const kid = (el, name) => [...el.children].find((c) => c.localName === name);
-const num = (el, name) => Number(kid(el, name)?.textContent) || 0;
-
 export function withSolfa(xml) {
-  const doc = new DOMParser().parseFromString(xml, "application/xml");
-  if (doc.querySelector("parsererror")) return xml;
+  const doc = parse(xml);
+  if (!doc) return xml;
   const make = (name, text, attrs = {}) => {
     const el = doc.createElementNS(doc.documentElement.namespaceURI, name);
     if (text != null) el.textContent = text;
     for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
     return el;
   };
-  const chords = [];
-  for (const measure of doc.querySelectorAll("part > measure")) {
-    // 同じ段で同時に鳴り始める音を、声部が分かれていてもまとめる
-    const groups = new Map();
-    let at = 0, start = 0;
-    for (const el of measure.children) {
-      if (el.localName === "backup") at -= num(el, "duration");
-      else if (el.localName === "forward") at += num(el, "duration");
-      else if (el.localName === "note" && !kid(el, "grace")) {
-        if (!kid(el, "chord")) { start = at; at += num(el, "duration"); }
-        const pitch = kid(el, "pitch");
-        // タイでつながった 2 つ目の音は、弾き直さないのでふらない
-        if (!pitch || [...el.children].some((c) => c.localName === "tie" && c.getAttribute("type") === "stop")) continue;
-        const key = `${kid(el, "staff")?.textContent || 1}/${start}`;
-        if (!groups.has(key)) groups.set(key, []);
-        const step = kid(pitch, "step").textContent.trim(), alter = num(pitch, "alter");
-        groups.get(key).push({ el, step, alter, height: num(pitch, "octave") * 7 + "CDEFGAB".indexOf(step) });
-      }
-    }
-    chords.push(...groups.values());
+  // 同じ段で同時に鳴り始める音を、声部が分かれていてもまとめる。タイでつながった 2 つ目の音は、弾き直さないのでふらない
+  const groups = new Map();
+  for (const n of readNotes(doc)) {
+    if (n.held) continue;
+    const key = `${n.m}/${n.staff}/${n.start}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(n);
   }
+  const chords = [...groups.values()];
   // もとからある歌詞は、ドレミの下へ送る
   const most = Math.max(0, ...chords.map((c) => c.length));
   for (const l of doc.querySelectorAll("note > lyric")) l.setAttribute("number", String((parseInt(l.getAttribute("number"), 10) || 1) + most));

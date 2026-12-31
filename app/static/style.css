@@ -296,3 +296,12 @@ body:has(.deck, .bar-panel:not([hidden])) #toast { bottom: auto; top: 1rem }
 /* 楽譜のドレミ */
 .solfa-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem 1rem; padding: 0 .75rem .75rem } .solfa-bar[hidden] { display: none }
 svg text.solfa { fill: var(--blue); font-family: var(--round); font-weight: 700 } svg .solfa-ring { fill: none; stroke: var(--red); stroke-width: 1.4 }
+/* 押さえる鍵 */
+.keys { margin: .4rem 0 .7rem; padding-bottom: .7rem; border-bottom: 1px solid var(--line) } .keys-stage { overflow-x: auto } .keys svg { display: block; margin: 0 auto }
+.keys rect { stroke: #6b7690; stroke-width: 1 } .keys .white rect { fill: #fff } .keys .black rect { fill: #1b2a4a; stroke: #1b2a4a }
+.keys text { font-family: var(--round); font-weight: 700; fill: #fff } .keys text.middle { fill: #8a93a8 }
+.keys .right rect { fill: var(--blue) } .keys .left rect { fill: #f2a33a } .keys .left text { fill: #1b2a4a } .keys .both rect { fill: #7a4fb0 }
+.keys .black.left rect { stroke: #1b2a4a } .keys .black.right rect { stroke: #fff }
+.keys-now { display: flex; flex-wrap: wrap; gap: .1rem 1rem; font-size: .9rem; margin: .4rem 0 } .keys-now i { display: inline-block; width: .8em; height: .8em; border-radius: 3px; margin-right: .35em } .keys-now i.right { background: var(--blue) } .keys-now i.left { background: #f2a33a }
+.keys .btn { min-height: 40px; padding: .3rem 1rem }
+.bar-panel { max-height: 60vh }

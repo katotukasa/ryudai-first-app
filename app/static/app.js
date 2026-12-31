@@ -6,6 +6,7 @@ import { stamp, stampName, stampPicker } from "./stamps.js";
 import { calendarPage, nextPlans } from "./plan.js";
 import { scoreView, pagesView } from "./score.js";
 import { metronome } from "./metronome.js";
+import { keyboard } from "./keyboard.js";
 import { helpPage, firstSteps } from "./help.js";
 import { record, fileToWav, MAX_SECONDS } from "./recorder.js";
 
@@ -470,8 +471,24 @@ const rangeText = (t, meta) => !meta.numbers || (t.first === 0 && t.last === met
 
 // 選んだ小節のことを、画面の下に出す。長い楽譜のどこを押しても見える
 function barPanel() {
-  const body = h("div"), el = h("aside", { class: "bar-panel", hidden: true, "aria-label": "選んだ小節" }, body, h("button", { class: "link", type: "button", onclick: () => (el.hidden = true) }, "閉じる"));
-  return { el, show(...kids) { body.replaceChildren(...kids.filter(Boolean)); el.hidden = false; }, hide() { el.hidden = true; } };
+  const top = h("div"), piano = h("div"), body = h("div");
+  const el = h("aside", { class: "bar-panel", hidden: true, "aria-label": "選んだ小節" }, top, piano, body, h("button", { class: "link", type: "button", onclick: () => (el.hidden = true) }, "閉じる"));
+  let turn = 0;
+  return { el, show(title, ...kids) { top.replaceChildren(title); body.replaceChildren(...kids.filter(Boolean)); el.hidden = false; }, hide() { el.hidden = true; },
+    // その小節で押さえる鍵
+    async keys(view, i) {
+      const mine = ++turn;
+      piano.replaceChildren();
+      el.scrollTop = 0;
+      const k = await view.keys(i);
+      if (!k || mine !== turn) return;
+      const board = keyboard(k.notes, k.two);
+      piano.replaceChildren(board.el);
+      board.draw();
+      // 押した小節が、この欄に隠れたら見える所まで動かす
+      const r = document.querySelector(".bar.sel")?.getBoundingClientRect(), under = r && r.bottom + 12 - el.getBoundingClientRect().top;
+      if (under > 0 && r.top < innerHeight) scrollBy({ top: Math.min(under, r.top - 40), behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    } };
 }
 // 録音全体のうち、その小節がどこか
 const barPlace = (a, b, total) => h("div", { class: "where-bar", "aria-hidden": "true" }, h("i", { style: { left: `${a / total * 100}%`, width: `${Math.max(1.5, (b - a) / total * 100)}%` } }));
@@ -500,6 +517,7 @@ async function piecePage(live, id) {
   const panel = barPanel(), sound = h("audio", { preload: "none" }), playBar = player(sound);
   cleanup = () => { metro?.close(); sound.pause(); };
   let asked = 0;
+  const view = scoreView(p, { values: p.progress?.measures, onpick: (i) => { pickBar(i); panel.keys(view, i); } });
   const pickBar = async (i) => {
     const turn = ++asked, v = p.progress?.measures[i], title = h("h3", {}, barName(p.meta, i), v != null && `　${v}点`);
     panel.show(title, h("p", { class: "small soft" }, "録音を探しています…"));
@@ -524,7 +542,7 @@ async function piecePage(live, id) {
       p.progress && h("section", { class: "sheet" }, h("div", { class: "item" }, h("div", { class: "top" }, h("h2", {}, `${p.progress.total} 小節のうち ${p.progress.mastered} 小節が仕上がり`), h("span", { class: "pt" }, p.progress.percent, h("small", {}, "%"))), strip(p.progress), legend()),
         h("p", { class: "small soft" }, "それぞれの小節の、いちばん新しい出来です。両手の曲は、両手で弾いて 85 点以上になると仕上がりです。")),
       canMetro && sheet("メトロノーム", metro.el),
-      scoreView(p, { values: p.progress?.measures, onpick: pickBar }).el, panel.el,
+      view.el, panel.el,
       tr && sheet("成長の記録", h("p", { class: "week" }, tr.level), h("p", {}, tr.text), h("p", { class: "small soft" }, `${HAND[tr.hand]}の録音で、弾き始めの頃と最近を比べています。`)),
       graded.length > 0 && sheet("点数の推移", chartBox),
       sheet("練習の履歴", p.takes.length ? h("div", { class: "wide" }, h("table", {}, h("thead", {}, h("tr", {}, ["日付", "弾き方", "総合", "速さ", "時間"].map((t) => h("th", { scope: "col" }, t)))),
@@ -725,13 +743,14 @@ async function recordPage(live, id) {
     if (+a.value > +b.value) (name === "first" ? b : a).value = String(i);
     toast(`${barName(p.meta, +a.value)}から${barName(p.meta, +b.value)}までを弾きます。`);
   };
+  const view = scoreView(p, { onpick: (i) => { showBar(i); panel.keys(view, i); } });
   const showBar = (i) => panel.show(h("h3", {}, barName(p.meta, i)), h("div", { class: "row" },
     h("button", { class: "btn", type: "button", onclick: () => setBar("first", i) }, "ここから弾く"), h("button", { class: "btn", type: "button", onclick: () => setBar("last", i) }, "ここまで弾く")));
   main.replaceChildren(h("div", { class: "head" }, h("div", {}, h("a", { class: "back", href: `#/p/${id}` }, "曲に戻る"), h("h1", {}, `${p.title}を録音`))),
     h("div", { class: "cols" }, h("div", { class: "stack" },
       h("section", { class: "sheet rec" }, time, h("div", { class: "meter", "aria-hidden": "true" }, lv), start, msg, player, send, err),
       sheet("メトロノーム", beat, h("p", { class: "small soft", style: { margin: ".5rem 0 1rem" } }, "録音に音が入っても、点数には響きません。イヤホンを使うと、演奏だけをきれいに残せます。"), metro.el),
-      scoreView(p, { onpick: showBar }).el, panel.el),
+      view.el, panel.el),
       h("div", { class: "stack" }, sheet(xml ? "どこを弾くか" : "メモ", opts),
         sheet("録音ファイルを使う", field("音声ファイル", file, "スマートフォンなどで録った音声も使えます")),
         sheet("きれいに採点するコツ", h("ul", { class: "tips" }, ["端末をピアノから 1 m ほど離して置く", "テレビや、ほかの機器のメトロノームの音は止める", "録音を始めて、1 秒ほど待ってから弾く"].map((t) => h("li", {}, t)))))));
@@ -775,6 +794,7 @@ async function takePage(live, id) {
     if (part()) return setBars(i, i);
     view?.select(i, scroll);
     const m = ok && r.measures.find((x) => x.i === i), at = m?.time != null && audio && timeOf(i, i);
+    if (view) panel.keys(view, i);
     if (at) wave.bar(...at, `${barName(meta, i)}　${span(...at)}`); else wave?.clear();
     panel.show(h("h3", {}, barName(meta, i), m && `　${m.score}点`),
       at ? [h("p", { class: "small" }, `${me.role === "student" ? "あなたの" : "この"}録音では、${span(...at)} のところです。`), barPlace(...at, t.seconds),

@@ -1,4 +1,5 @@
 import { h, level, hanamaru } from "./ui.js";
+import { parse, readNotes } from "./notes.js";
 import { withSolfa, circleSolfa, solfaRules, solfaOn, setSolfa } from "./solfa.js";
 
 let loading;
@@ -17,7 +18,7 @@ export const pagesView = (piece) => h("div", { class: "score pages" }, Array.fro
 export function scoreView(piece, { values = [], onpick, notes = [], pins = {} } = {}) {
   const box = h("div", { class: "score" });
   const url = `/api/pieces/${piece.id}/score`;
-  const view = { el: box, now() {}, select() {} };
+  const view = { el: box, now() {}, select() {}, keys: async () => null };
   if (piece.kind === "file") return { ...view, el: pagesView(piece) };
   const paper = h("div", { class: "osmd" }), layer = h("div");
   const wait = h("p", { class: "soft" }, "楽譜を開いています…");
@@ -28,6 +29,14 @@ export function scoreView(piece, { values = [], onpick, notes = [], pins = {} } 
   box.append(said);
   const name = (a, b) => `第${piece.meta.numbers[a]}${b > a ? `〜${piece.meta.numbers[b]}` : ""}小節`;
   let bars = [], selected = null, until = null, current = null;
+  let opened;
+  const text = new Promise((ok) => (opened = ok));
+  // その小節で押さえる音。左手の段があるかどうかも返す
+  view.keys = async (i) => {
+    view.notes ??= text.then((xml) => { const doc = parse(xml); return doc ? readNotes(doc) : []; });
+    const all = await view.notes;
+    return { notes: all.filter((n) => n.m === i), two: all.some((n) => n.staff > 0) };
+  };
   const off = new Set(piece.meta.skip);
   view.skip = (i) => { off.has(i) ? off.delete(i) : off.add(i); bars[i]?.classList.toggle("off", off.has(i)); return [...off]; };
   view.now = (i) => {
@@ -57,6 +66,7 @@ export function scoreView(piece, { values = [], onpick, notes = [], pins = {} } 
       const osmd = new window.opensheetmusicdisplay.OpenSheetMusicDisplay(paper, {
         autoResize: false, backend: "svg", drawTitle: false, drawPartNames: false, drawingParameters: "compact", autoBeam: true,
         autoGenerateMultipleRestMeasuresFromRestMeasures: false });
+      opened(xml);
       solfaRules(osmd);
       const load = () => osmd.load(solfa.checked ? withSolfa(xml) : xml);
       await load();
