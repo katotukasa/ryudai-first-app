@@ -1,4 +1,5 @@
 import { h, level, hanamaru } from "./ui.js";
+import { withSolfa, circleSolfa, solfaRules, solfaOn, setSolfa } from "./solfa.js";
 
 let loading;
 export const library = () => loading ??= new Promise((ok, ng) => {
@@ -20,7 +21,9 @@ export function scoreView(piece, { values = [], onpick, notes = [], pins = {} } 
   if (piece.kind === "file") return { ...view, el: pagesView(piece) };
   const paper = h("div", { class: "osmd" }), layer = h("div");
   const wait = h("p", { class: "soft" }, "楽譜を開いています…");
-  box.append(wait, paper);
+  const solfa = h("input", { type: "checkbox", checked: solfaOn() });
+  const bar = h("div", { class: "solfa-bar", hidden: true }, h("label", { class: "check" }, solfa, "ドレミをふる"), h("span", { class: "small soft" }, "○ は、半音変わる音（♯や♭）です"));
+  box.append(wait, bar, paper);
   const flag = h("span", { class: "bar-flag" }), said = h("p", { class: "sr", "aria-live": "polite" });
   box.append(said);
   const name = (a, b) => `第${piece.meta.numbers[a]}${b > a ? `〜${piece.meta.numbers[b]}` : ""}小節`;
@@ -54,12 +57,17 @@ export function scoreView(piece, { values = [], onpick, notes = [], pins = {} } 
       const osmd = new window.opensheetmusicdisplay.OpenSheetMusicDisplay(paper, {
         autoResize: false, backend: "svg", drawTitle: false, drawPartNames: false, drawingParameters: "compact", autoBeam: true,
         autoGenerateMultipleRestMeasuresFromRestMeasures: false });
-      await osmd.load(xml);
+      solfaRules(osmd);
+      const load = () => osmd.load(solfa.checked ? withSolfa(xml) : xml);
+      await load();
       const draw = () => {
         if (!paper.isConnected) return;
         osmd.zoom = paper.clientWidth < 600 ? .62 : .85;
         layer.remove();
         osmd.render();
+        circleSolfa(paper);
+        bar.hidden = false;
+        bar.lastChild.hidden = !solfa.checked;
         wait.remove();
         const k = 10 * osmd.zoom;
         bars = [];
@@ -83,6 +91,7 @@ export function scoreView(piece, { values = [], onpick, notes = [], pins = {} } 
         if (selected != null) view.select(selected, false, until);
       };
       draw();
+      solfa.onchange = async () => { setSolfa(solfa.checked); await load(); draw(); };
       let width = paper.clientWidth, t;
       new ResizeObserver(() => {
         if (Math.abs(paper.clientWidth - width) < 8) return;

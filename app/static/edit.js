@@ -1,6 +1,7 @@
 // 楽譜の編集画面と、楽譜のダウンロード・印刷
 import { h, s, post, put, form, field, input, toast, submit } from "./ui.js";
 import { library } from "./score.js";
+import { withSolfa, circleSolfa, solfaRules, solfaOn } from "./solfa.js";
 import { ScoreDoc, EditError, midi, pitchOf } from "./xmledit.js";
 
 const NAMES = { C: "ド", D: "レ", E: "ミ", F: "ファ", G: "ソ", A: "ラ", B: "シ" };
@@ -46,9 +47,11 @@ export async function printScore(piece, xml, title = piece.title) {
   const box = h("div", { id: "print" });
   document.body.append(box);
   const osmd = new window.opensheetmusicdisplay.OpenSheetMusicDisplay(box, { ...options, drawTitle: true, drawSubtitle: false, drawComposer: true, pageFormat: "A4_P", pageBackgroundColor: "#ffffff" });
-  await osmd.load(xml);
+  solfaRules(osmd);
+  await osmd.load(solfaOn() ? withSolfa(xml) : xml);
   osmd.zoom = .75;
   osmd.render();
+  circleSolfa(box);
   toast("印刷画面で「PDF に保存」を選ぶと、PDF になります。");
   await new Promise((r) => setTimeout(r, 300));
   const done = () => { box.remove(); removeEventListener("afterprint", done); };
@@ -77,14 +80,16 @@ export async function editPage(main, piece, { live, go }) {
   const paper = h("div", { class: "osmd" }), ring = h("div", { class: "ring", hidden: true }), glow = h("div", { class: "glow", hidden: true });
   const sheet = h("div", { class: "score editing", tabindex: "0", role: "application", "aria-label": "楽譜。矢印キーで音を選び、上下キーで高さを変えられます" }, h("div", { class: "on-paper" }, paper, glow, ring));
   const osmd = new window.opensheetmusicdisplay.OpenSheetMusicDisplay(paper, { ...options, drawTitle: false, drawingParameters: "compact" });
+  solfaRules(osmd);
   let k = 10, barBoxes = [];
 
   async function draw() {
     const small = sheet.clientWidth < 600;
-    await osmd.load(doc.toString());
+    await osmd.load(solfaOn() ? withSolfa(doc.toString()) : doc.toString());
     if (!live()) return;
     osmd.zoom = small ? .75 : .95;
     osmd.render();
+    circleSolfa(paper);
     k = 10 * osmd.zoom;
     places = [];
     barBoxes = [];

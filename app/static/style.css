@@ -293,3 +293,6 @@ body:has(.deck, .bar-panel:not([hidden])) #toast { bottom: auto; top: 1rem }
 .solo .beats { gap: 1rem; padding: .5rem 0 } .solo .beats i { width: 32px; height: 32px } .solo .beats i:first-child { width: 40px; height: 40px; margin: -4px }
 /* 採点のきびしさ */
 .levels { flex-direction: column; margin: .75rem 0 } .levels label { border-radius: 16px; align-items: flex-start; padding: .6rem 1rem } .levels span { display: grid } .levels small { font-weight: 400; color: var(--soft) } .levels input { margin-top: .25rem }
+/* 楽譜のドレミ */
+.solfa-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem 1rem; padding: 0 .75rem .75rem } .solfa-bar[hidden] { display: none }
+svg text.solfa { fill: var(--blue); font-family: var(--round); font-weight: 700 } svg .solfa-ring { fill: none; stroke: var(--red); stroke-width: 1.4 }
