@@ -319,3 +319,17 @@ def test_edited_score(make):
     assert kid.get(f"/api/pieces/{pid}").json()["status"] == "review"
     other = make("stranger")
     assert other.post(f"/api/pieces/{pid}/score", data={"keep": "true"}, files={"file": ("s.musicxml", xml)}).status_code == 404
+
+
+def test_failed_take_can_be_graded_again(make, wav):
+    s, t = make("stu1"), make("sensei", "teacher")
+    share(s, s.uid, t, "teacher")
+    pid = add_piece(s, s.uid)
+    good = record(s, pid, wav).json()["id"]
+    assert s.post(f"/api/practices/{good}/grade").status_code == 409
+    with db.connect() as con:
+        con.execute("UPDATE practices SET result=? WHERE id=?", ('{"ok": false, "reason": "x", "duration": 3}', good))
+        con.commit()
+    assert t.post(f"/api/practices/{good}/grade").status_code == 403
+    assert s.post(f"/api/practices/{good}/grade").json() == {"ok": True}
+    assert s.get(f"/api/practices/{good}").json()["result"]["scores"]["total"] > 60

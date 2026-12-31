@@ -629,7 +629,7 @@ async function recordPage(live, id) {
       player.hidden = send.hidden = true;
       file.disabled = true;
       start.textContent = "録音を止める";
-      msg.textContent = "録音しています。弾き終わったら止めてください。";
+      msg.textContent = "録音しています。途中で止めても、弾いた所まで採点します。";
     } catch (e) { err.textContent = e.message; } finally { start.disabled = false; }
   };
   file.onchange = async () => {
@@ -773,8 +773,11 @@ async function takePage(live, id) {
       t.piece && t.relation !== "teacher" && h("a", { class: "btn", href: `#/p/${t.piece.id}/rec` }, "もう一度録音する")),
     h("div", { class: "cols" },
       h("div", { class: "stack" },
-        r && !ok && sheet("採点できませんでした", h("p", {}, r.reason), h("p", { class: "small soft" }, "録音と練習時間は残っています。")),
-        ok && sheet(null, h("div", { class: "result" },
+        r && !ok && sheet("採点できませんでした", h("p", {}, r.reason), h("p", { class: "small soft" }, "録音と練習時間は残っています。"),
+          t.audio && t.relation !== "teacher" && h("p", { style: { marginTop: ".75rem" } }, h("button", { class: "btn", type: "button", onclick: act(async () => {
+            const g = await post(`/practices/${id}/grade`); toast(g.ok ? "採点しました。" : "やはり採点できませんでした。"); if (live()) route();
+          }) }, "もう一度採点する"))),
+        ok && sheet(null, r.stopped != null && h("p", { class: "guide-note", style: { marginBottom: "1rem" } }, h("b", {}, `${num(r.measures[0].i)}〜${num(r.stopped)}小節を採点しました。`), h("br"), "途中で止めた演奏なので、弾いた所だけの点数です。"), h("div", { class: "result" },
           h("div", { class: "grade" }, sc.total >= 85 ? hanamaru(132) : circle(132), h("b", {}, sc.total, h("small", {}, "点"))),
           h("div", { class: "skills" }, Object.entries(SKILLS).map(([k, label]) => h("div", { class: "skill" }, h("span", {}, label),
             sc[k] == null ? h("span", { class: "small soft", style: { gridColumn: "span 3" } }, "この範囲では採点しません") :

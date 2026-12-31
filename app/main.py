@@ -1294,6 +1294,24 @@ def add_practice(piece_id: int, request: Request, user: User, con: DB, day: Anno
     return {"id": pid}
 
 
+@app.post("/api/practices/{practice_id}/grade", dependencies=[Depends(grading_turn, scope="function")])
+def grade_again(practice_id: int, user: User, con: DB):
+    """採点できなかった録音を、いまの採点のしかたでもう一度採点する。"""
+    row, rel = practice_of(con, user, practice_id)
+    need(rel != "teacher")
+    old = as_take(row)["result"]
+    p = con.execute("SELECT * FROM pieces WHERE id=?", (row["piece_id"],)).fetchone()
+    if not row["audio"] or not old or old["ok"] or not p or p["kind"] != "xml":
+        raise HTTPException(409, "この録音は、採点し直せません。")
+    meta = json.loads(p["meta"])
+    s = sc.parse(db.file_path(p["file"]).read_bytes())
+    s.tempo = meta["tempo"]
+    result = analysis.analyze(db.file_path(row["audio"]).read_bytes(), s, row["first"], row["last"], row["hand"],
+                              bool(row["repeats"]), frozenset(meta.get("skip", ())))
+    con.execute("UPDATE practices SET result=? WHERE id=?", (json.dumps(result, ensure_ascii=False), practice_id))
+    return {"ok": result["ok"]}
+
+
 @app.get("/api/practices/{practice_id}")
 def practice(practice_id: int, user: User, con: DB):
     row, rel = practice_of(con, user, practice_id)

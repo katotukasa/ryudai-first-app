@@ -139,10 +139,10 @@ class Visit:
     frame: int
 
 
-def align(H: np.ndarray, events: list[Event], flux: np.ndarray) -> tuple[list[Visit], float]:
+def align(H: np.ndarray, events: list[Event], flux: np.ndarray) -> tuple[list[Visit], np.ndarray]:
     """録音の各時刻が楽譜のどこかを推定する。
 
-    戻り値は、イベントに入った時刻の列と、録音全体の楽譜との一致度（0〜1）。
+    戻り値は、イベントに入った時刻の列と、コマごとの楽譜との一致度（0〜1。静かな所は NaN）。
     """
     n, T = len(events), H.shape[1]
     G = np.log1p(20 * H)
@@ -165,7 +165,10 @@ def align(H: np.ndarray, events: list[Event], flux: np.ndarray) -> tuple[list[Vi
             ends.append((ev.beat + note.dur, note.midi - LOW))
     E /= np.linalg.norm(E, axis=1, keepdims=True)
     N /= N.sum(axis=1, keepdims=True)
-    obs = np.where(active, E @ Gn, .45)  # 静かな所はどの位置とも言えない
+    # 静かな所はどの位置とも言えない。楽譜のどこにも合わない音（違う音を探っている、
+    # 話し声など）も、たまたま少し似ている遠くの小節へ引き寄せられないよう、底をそろえる
+    sim = E @ Gn
+    obs = np.where(active, np.maximum(sim, FLOOR), FLOOR)
     # 新しい音が立ち上がった瞬間だけ進みやすくする。山の頂点だけを数え、
     # 同じ音の連打で 1 回の打鍵を 2 音分と数えないようにする
     # 余韻の上に重なる同音連打は音量の増え方では見えにくいので、打鍵そのものの
@@ -182,7 +185,7 @@ def align(H: np.ndarray, events: list[Event], flux: np.ndarray) -> tuple[list[Vi
 
     DWELL = 3
     SKIP1, SKIP, BACK = 2.0, 5.0, 8.0
-    score = obs[:, 0] - np.minimum(np.arange(n) * .5, 6)
+    score = obs[:, 0] - np.minimum(np.arange(n) * .5, START)
     # 1 つのイベントには最低 DWELL コマとどまる。entering[k] は入ってから k コマ目の得点
     source = np.zeros((T, n), np.int32)  # その時刻に入ったとしたら、どこから来たか
     stayed = np.ones((T, n), bool)
@@ -200,12 +203,17 @@ def align(H: np.ndarray, events: list[Event], flux: np.ndarray) -> tuple[list[Vi
 
         offer(np.concatenate([[-1e9], score[:-1]]), idx - 1)
         offer(np.concatenate([[-1e9] * 2, score[:-2] - SKIP1])[:n], idx - 2)
-        top = np.maximum.accumulate(score)
-        at = np.maximum.accumulate(np.where(score == top, idx, 0))
-        offer(np.concatenate([[-1e9], top[:-1] - SKIP]), np.concatenate([[0], at[:-1]]))
+        far = score + FAR * idx  # 遠くへ飛ぶほど不利にする
+        top = np.maximum.accumulate(far)
+        at = np.maximum.accumulate(np.where(far == top, idx, 0))
+        offer(np.concatenate([[-1e9], top[:-1] - SKIP - FAR * idx[1:]]), np.concatenate([[0], at[:-1]]))
         top = np.maximum.accumulate(score[::-1])[::-1]
         at = np.minimum.accumulate(np.where(score == top, idx, n)[::-1])[::-1]
         offer(top - BACK, at)
+        near = score - FAR_BACK * idx  # 引っかかった所のすぐ前から弾き直すのは、よくある
+        top = np.maximum.accumulate(near[::-1])[::-1]
+        at = np.minimum.accumulate(np.where(near == top, idx, n)[::-1])[::-1]
+        offer(top + FAR_BACK * idx - RETRY, at)
         source[t] = came
 
         arrive = entering[-1] + seen
@@ -235,8 +243,26 @@ def align(H: np.ndarray, events: list[Event], flux: np.ndarray) -> tuple[list[Vi
     seg = (N[visits[0].event] @ rise)[:first_end]
     strong = np.nonzero(seg > .6 * max(seg.max(), 1e-6))[0]
     visits[0].frame = int(strong[0]) if len(strong) else 0
-    match = float((E[path, :] * Gn.T).sum(axis=1)[active].mean()) if active.any() else 0.0
-    return visits, match
+    return visits, np.where(active, sim[path, np.arange(T)], np.nan)
+
+
+def _solid(present, events, final) -> tuple[int, int]:
+    """弾けていた範囲（最初と最後のイベント）。
+
+    途中で止めた演奏の終わりには、違う音を探ったり、話したりした音が残り、先の小節に
+    対応づくことがある。前後から見て、弾けた音より外れのほうが多く続く所を切り落とす。
+    """
+    lo, hi = min(final), max(final)
+
+    def cut(order):
+        v = [np.mean(list(present[i].values())) - .5 if i in present else -.5 for i in order]
+        k = int(np.argmax(np.cumsum(v)))
+        rest = order[k + 1:]
+        # 1、2 音の弾き間違いは、切らずにミスとして数える
+        return order[-1] if len(rest) <= 2 and all(i in final for i in rest) else order[k]
+
+    hi = cut(list(range(lo, hi + 1)))
+    return cut(list(range(hi, lo - 1, -1))), hi
 
 
 def strikes(x: np.ndarray) -> np.ndarray:
@@ -284,22 +310,20 @@ def analyze(wav: bytes, score: Score, first: int = 0, last: int | None = None,
                 "reason": "音がほとんど録れていません。マイクをピアノに近づけて録り直してください。"}
     H, tuning = pitch_map(x)
     flux = strikes(x)
-    visits, match = align(H, events, flux)
+    visits, sim = align(H, events, flux)
 
     # 弾き直した所は最後の 1 回を採点する
-    final: dict[int, int] = {}
-    restarts = 0
-    for j, v in enumerate(visits):
-        if j and v.event <= visits[j - 1].event:
-            restarts += 1
-        final[v.event] = j
+    final = {v.event: j for j, v in enumerate(visits)}
     onset = _refine(flux, np.array([v.frame for v in visits]))
-
     present, level, attack = _detect_notes(H, events, visits, final)
+    lo_ev, hi_ev = _solid(present, events, final)
+    final = {e: j for e, j in final.items() if lo_ev <= e <= hi_ev}
+    kept = [j for j in range(min(final.values()), max(final.values()) + 1) if lo_ev <= visits[j].event <= hi_ev]
+    restarts = sum(visits[b].event <= visits[a].event for a, b in zip(kept, kept[1:]))
     extras = _detect_extras(H, events, visits, final, attack, level)
-    rhythm, spb, stops = _rhythm(events, visits, onset)
-
-    lo_ev, hi_ev = min(final), max(final)
+    rhythm, spb, stops = _rhythm(events, [visits[j] for j in kept], onset[kept])
+    heard = sim[visits[kept[0]].frame:visits[kept[-1]].frame + int(FPS)]
+    match = float(np.nanmean(heard)) if np.isfinite(heard).any() else 0.0
     per: dict[int, dict] = {}
     chords, melody = [], []
     for i in range(lo_ev, hi_ev + 1):
@@ -333,10 +357,16 @@ def analyze(wav: bytes, score: Score, first: int = 0, last: int | None = None,
     n = sum(m["n"] for m in per.values())
     hit = sum(m["hit"] for m in per.values())
     extra = sum(len(m["extra"]) for m in per.values())
-    if match < MATCH_MIN or hit / n < .35 or len(final) < max(2, .1 * len(events)):
+    if match < MATCH_MIN or hit / n < .35 or len(final) < 2:
         return {**base, "ok": False,
                 "reason": "録音と楽譜がうまく対応しませんでした。曲・小節の範囲・手の選択が"
                           "合っているか、雑音が大きくないかを確認してください。"}
+    # 弾いた所が短いときは、偶然似ただけの録音を採点しないよう、はっきり合うことを求める
+    short = len(final) < .1 * len(events) or len(final) < 8
+    if short and (len(final) < 4 or hit < 5 or hit / n < .6 or match < SHORT_MIN):
+        return {**base, "ok": False,
+                "reason": "楽譜と合う所が短く、採点できませんでした。途中で止めても採点できますが、"
+                          "2 小節くらいは続けて弾いてください。"}
 
     measures = []
     for i, m in sorted(per.items()):
@@ -367,6 +397,8 @@ def analyze(wav: bytes, score: Score, first: int = 0, last: int | None = None,
                                              for k, v in scores.items()}},
         "bpm": round(60 / float(np.median(spb))) if len(spb) else None,
         "restarts": restarts, "stops": stops,
+        # 選んだ範囲の終わりまで弾かずに止めたとき、最後に弾いた小節
+        "stopped": events[hi_ev].measure if events[hi_ev].measure != events[-1].measure else None,
         "tuning_cents": round(tuning * 100),
         "notes_total": n, "notes_hit": hit, "notes_extra": extra,
         "measures": measures,
@@ -403,6 +435,9 @@ def _detect_notes(H, events, visits, final):
 NOTE_ON = .38  # 上げるとミスを多く見つけ、正しい音の誤判定も増える（tools/benchmark.py で確認）
 EXTRA_ON = .55
 MATCH_MIN = .45
+SHORT_MIN = .6
+# 対応づけの、合わない音の底・途中から弾き始める不利・遠くへ飛ぶ不利・すぐ前へ戻る不利
+FLOOR, START, FAR, RETRY, FAR_BACK = .55, 12.0, .15, 5.0, .3
 
 
 def _detect_extras(H, events, visits, final, attack, level):

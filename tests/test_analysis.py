@@ -87,3 +87,57 @@ def test_broken_audio():
     for data in (b"", b"RIFFxxxxWAVE", to_wav(np.zeros(100))):
         with pytest.raises(analysis.AudioError):
             analysis.load_wav(data)
+
+
+def _long():
+    """見本の曲を移調しながらつないだ、180 小節の曲。"""
+    from dataclasses import replace
+
+    class Long:
+        tempo, ev = 100, []
+
+        def events(self, first=0, last=None, hand="both", repeats=False):
+            return self.ev
+    s, beat, bar = Long(), 0, 0
+    s.ev = []
+    for up in (0, 2, -3, 5, -1):
+        for name in ("minuet", "ode", "twinkle"):
+            s.ev += [replace(e, beat=e.beat + beat, measure=e.measure + bar, notes=[replace(n, midi=n.midi + up) for n in e.notes])
+                     for e in load(name).events()]
+            beat, bar = s.ev[-1].beat + 4, s.ev[-1].measure + 1
+    return s
+
+
+@pytest.mark.parametrize("bars", [2, 8])
+def test_stopping_early_in_a_long_piece_is_scored(bars):
+    s = _long()
+    r = analysis.analyze(play(notes_of([e for e in s.events() if e.measure < bars]), 92), s)
+    assert r["ok"] and r["stopped"] == bars - 1 and r["scores"]["total"] >= 90
+    assert [m["i"] for m in r["measures"]] == list(range(bars))
+
+
+@pytest.mark.parametrize("how", ["wrong", "retry"])
+def test_stumbling_before_stopping_does_not_reach_further(how):
+    s = load("minuet")
+    ev = [e for e in s.events() if e.measure < 8]
+    played, end = notes_of(ev), ev[-1].beat
+    if how == "wrong":  # 違う音を探ってから止める
+        played += [(end + 1.5 + i, .8, p) for i, p in enumerate((61, 70, 58, 66))]
+    else:  # 最後の小節を 3 回弾き直して止める
+        bar = [e for e in ev if e.measure == 7]
+        for k in (1, 2, 3):
+            played += notes_of(bar, shift=k * (end - bar[0].beat + 2))
+    r = analysis.analyze(play(played, 92), s)
+    assert r["ok"] and r["stopped"] in (7, 8) and r["scores"]["total"] >= 80  # 次の小節に 1 音かかるのは許す
+
+
+def test_finished_performance_is_not_called_stopped():
+    s = load("ode")
+    assert analysis.analyze(play(notes_of(s.events()), 90), s)["stopped"] is None
+
+
+def test_other_music_is_not_scored_as_the_start_of_a_long_piece():
+    s = _long()
+    s.ev = [e for e in s.ev if e.measure >= 40]
+    r = analysis.analyze(play([(i * .5, .45, p) for i, p in enumerate((61, 75, 58, 66, 80, 53, 71, 64) * 4)], 92), s)
+    assert not r["ok"]

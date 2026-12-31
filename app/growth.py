@@ -148,7 +148,9 @@ def advice(take: dict, comp: dict | None, numbers: list[str], staves: int) -> di
         slow = max(40, round((r["bpm"] or r["target_bpm"]) * .7 / 4) * 4)
         way = "片手ずつ、" if staves > 1 and take["hand"] == "both" and w["pitch"] < 85 else ""
         nxt.append(f"{spans([w['i']], numbers)}だけを取り出して、{way}♩={slow} くらいのゆっくりした速さで 3 回続けて弾けるか試しましょう。")
-    if (r["restarts"] or r["stops"]) and s["flow"] < 85:
+    if r.get("stopped") is not None:
+        nxt.append(f"{spans([r['stopped']], numbers)}のあたりで止まりました。その 1、2 小節前から弾き始めて、先へつなげてみましょう。")
+    elif (r["restarts"] or r["stops"]) and s["flow"] < 85:
         nxt.append("間違えても止まらず、最後まで通して弾く練習を 1 回入れましょう。")
     if not weak and r["bpm"]:
         if r["bpm"] < r["target_bpm"] * .9:
