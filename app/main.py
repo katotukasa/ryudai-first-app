@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
 
-from . import analysis, db, growth, notify, omr, remote, score as sc
+from . import analysis, db, growth, notify, omr, remote, score as sc, strict
 
 HERE = Path(__file__).resolve().parent
 COOKIE, SESSION_DAYS, INVITE_DAYS = "session", 60, 7
@@ -920,7 +920,8 @@ def student(student_id: int, today: str, user: User, con: DB):
         "SELECT l.id,l.kind,u.name,l.viewer_id=s.managed_by fixed FROM links l JOIN users u ON u.id=l.viewer_id "
         "JOIN users s ON s.id=l.student_id WHERE l.student_id=? ORDER BY l.kind,u.name", (student_id,))]
     return {"id": s["id"], "name": s["name"], "relation": rel, "manager": is_manager(con, user, student_id),
-            "managed": s["managed_by"] is not None, "pieces": pieces, "recent": recent, "links": links,
+            "managed": s["managed_by"] is not None, "strict": s["strict"], "can_strict": can_strict(con, user, student_id, rel),
+            "old_grades": old_grades(con, student_id), "pieces": pieces, "recent": recent, "links": links,
             "plans": plans_of(con, "p.student_id=? AND p.day>=? ORDER BY p.day,p.id LIMIT 3", (student_id, today)),
             "classes": [] if rel == "teacher" else classes_of(con, student_id),
             "habit": growth.habit(days, date.fromisoformat(today))}
@@ -1292,6 +1293,7 @@ def add_practice(piece_id: int, request: Request, user: User, con: DB, day: Anno
             s = sc.parse(db.file_path(p["file"]).read_bytes())
             s.tempo = meta["tempo"]
             result = analysis.analyze(data, s, first, last, hand, repeats, frozenset(meta.get("skip", ())))
+            result = strict.grade(result, strict_of(con, p["student_id"]))
             seconds = result["duration"]
         else:
             result, seconds = None, len(analysis.load_wav(data)) / analysis.SR
@@ -1314,16 +1316,82 @@ def grade_again(practice_id: int, user: User, con: DB):
     row, rel = practice_of(con, user, practice_id)
     need(rel != "teacher")
     old = as_take(row)["result"]
-    p = con.execute("SELECT * FROM pieces WHERE id=?", (row["piece_id"],)).fetchone()
-    if not row["audio"] or not old or old["ok"] or not p or p["kind"] != "xml":
+    if not old or old["ok"]:
         raise HTTPException(409, "この録音は、採点し直せません。")
+    result = analyze_again(con, row)
+    if not result:
+        raise HTTPException(409, "この録音は、採点し直せません。")
+    save_result(con, practice_id, strict.grade(result, strict_of(con, row["student_id"])))
+    return {"ok": result["ok"]}
+
+
+def analyze_again(con, row) -> dict | None:
+    """残してある録音を、いまの採点のしかたで調べ直す。"""
+    p = con.execute("SELECT * FROM pieces WHERE id=?", (row["piece_id"],)).fetchone()
+    if not row["audio"] or not p or p["kind"] != "xml":
+        return None
     meta = json.loads(p["meta"])
     s = sc.parse(db.file_path(p["file"]).read_bytes())
     s.tempo = meta["tempo"]
-    result = analysis.analyze(db.file_path(row["audio"]).read_bytes(), s, row["first"], row["last"], row["hand"],
-                              bool(row["repeats"]), frozenset(meta.get("skip", ())))
+    return analysis.analyze(db.file_path(row["audio"]).read_bytes(), s, row["first"], row["last"], row["hand"],
+                            bool(row["repeats"]), frozenset(meta.get("skip", ())))
+
+
+def save_result(con, practice_id: int, result: dict) -> None:
     con.execute("UPDATE practices SET result=? WHERE id=?", (json.dumps(result, ensure_ascii=False), practice_id))
-    return {"ok": result["ok"]}
+
+
+# ---------- 採点のきびしさ ----------
+
+def strict_of(con, student_id: int) -> int:
+    return con.execute("SELECT strict FROM users WHERE id=?", (student_id,)).fetchone()["strict"]
+
+
+def can_strict(con, user, student_id: int, rel: str) -> bool:
+    """決めるのは先生。先生とつながっていない生徒は、本人か、アカウントを作った保護者が決める。"""
+    return rel == "teacher" or (is_manager(con, user, student_id) and not con.execute(
+        "SELECT 1 FROM viewers WHERE student_id=? AND kind='teacher'", (student_id,)).fetchone())
+
+
+# 点数の材料を残していなかった頃の採点。きびしさを変えるには、録音から調べ直す
+OLD_GRADES = "student_id=? AND json_extract(result,'$.ok')=1 AND json_extract(result,'$.raw') IS NULL"
+
+
+def old_grades(con, student_id: int) -> int:
+    if strict_of(con, student_id) == strict.NORMAL:
+        return 0
+    return con.execute(f"SELECT COUNT(*) n FROM practices WHERE {OLD_GRADES}", (student_id,)).fetchone()["n"]
+
+
+class StrictBody(BaseModel):
+    level: Annotated[int, Field(ge=1, le=5)]
+
+
+@app.put("/api/students/{student_id}/strict")
+def set_strict(student_id: int, body: StrictBody, user: User, con: DB):
+    """きびしさを決め、これまでの録音も同じ物差しの点にそろえる。left は、録音から調べ直す必要のある数。"""
+    need(can_strict(con, user, student_id, access(con, user, student_id)))
+    con.execute("UPDATE users SET strict=? WHERE id=?", (body.level, student_id))
+    for r in con.execute("SELECT id,result FROM practices WHERE student_id=? AND json_extract(result,'$.raw.breaks')"
+                         " IS NOT NULL", (student_id,)).fetchall():
+        save_result(con, r["id"], strict.grade(json.loads(r["result"]), body.level))
+    return {"left": old_grades(con, student_id)}
+
+
+@app.post("/api/students/{student_id}/regrade", dependencies=[Depends(grading_turn, scope="function")])
+def regrade(student_id: int, user: User, con: DB):
+    """前の採点を 1 件だけ、録音から調べ直す。left が 0 になるまで画面から続けて呼ぶ。"""
+    need(can_strict(con, user, student_id, access(con, user, student_id)))
+    row = con.execute(f"SELECT * FROM practices WHERE {OLD_GRADES} ORDER BY id DESC LIMIT 1", (student_id,)).fetchone()
+    if row and old_grades(con, student_id):
+        try:
+            new = analyze_again(con, row)
+        except (OSError, analysis.AudioError):
+            new = None
+        # 調べ直せないものは、前の点のまま残す
+        save_result(con, row["id"], strict.grade(new, strict_of(con, student_id)) if new and new["ok"] else
+                    {**json.loads(row["result"]), "raw": False})
+    return {"left": old_grades(con, student_id)}
 
 
 @app.get("/api/practices/{practice_id}")
@@ -1339,6 +1407,7 @@ def practice(practice_id: int, user: User, con: DB):
         ends = growth.bar_times(take["result"], take["seconds"])
         for m in take["result"].get("measures", []):
             m["end"] = ends[m["i"]][1] if m["i"] in ends else None
+        take["result"].pop("raw", None)
     comments = [dict(r) for r in con.execute(
         "SELECT c.id,c.measure,c.last,c.t0,c.t1,c.stamp,c.body,c.created,c.user_id=:me mine,u.name,u.role FROM comments c "
         "JOIN users u ON u.id=c.user_id WHERE practice_id=:p ORDER BY c.id",

@@ -73,6 +73,7 @@ export const radios = (legend, name, options, value) => h("fieldset", { class: "
   options.map(([v, text]) => h("label", {}, h("input", { type: "radio", name, required: true, value: String(v), checked: v === value }), text)));
 
 export const HAND = { both: "両手", right: "右手", left: "左手" };
+export const STRICT = { 1: "とてもやさしい", 2: "やさしい", 3: "ふつう", 4: "きびしい", 5: "とてもきびしい" };
 export const SKILLS = { pitch: "音の正確さ", rhythm: "リズム", melody: "メロディ", chord: "和音", flow: "流れ・テンポ" };
 export function today() {
   const d = new Date();

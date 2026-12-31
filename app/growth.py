@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
+from . import strict
+
 LABELS = {"pitch": "音の正確さ", "rhythm": "リズム", "melody": "メロディ",
           "chord": "和音", "flow": "流れ・テンポ"}
 MASTERED, LEARNING = 85, 60
@@ -51,6 +53,10 @@ def _shared(a: dict, b: dict) -> list[tuple[int, int]]:
     return [(m["i"], m["score"] - old[m["i"]]) for m in b["measures"] if m["i"] in old]
 
 
+def _level(result: dict) -> int:
+    return result.get("level", strict.NORMAL)
+
+
 def compare(take: dict, earlier: list[dict]) -> dict | None:
     """同じ手・重なる小節を弾いた直前の録音と比べる。"""
     r = take["result"]
@@ -58,7 +64,7 @@ def compare(take: dict, earlier: list[dict]) -> dict | None:
         return None
     for p in reversed(earlier):
         q = p["result"]
-        if q and q["ok"] and p["hand"] == take["hand"]:
+        if q and q["ok"] and p["hand"] == take["hand"] and _level(q) == _level(r):
             diff = _shared(q, r)
             if len(diff) >= max(1, min(len(q["measures"]), len(r["measures"])) // 2):
                 return {"practice_id": p["id"], "day": p["day"],
@@ -82,6 +88,7 @@ def trend(takes: list[dict]) -> dict | None:
     if not groups:
         return None
     hand, g = max(groups.items(), key=lambda kv: len(kv[1]))
+    g = [t for t in g if _level(t["result"]) == _level(g[-1]["result"])]  # きびしさの違う点は比べない
     if len(g) < 2:
         return None
     k = min(3, len(g) // 2)

@@ -1,4 +1,4 @@
-import { h, s, get, post, put, del, form, field, radios, toast, today, day, dur, clock, signed, legend, strip, hanamaru, circle, submit, input, HAND, SKILLS } from "./ui.js";
+import { h, s, get, post, put, del, form, field, radios, toast, today, day, dur, clock, signed, legend, strip, hanamaru, circle, submit, input, HAND, SKILLS, STRICT } from "./ui.js";
 import { lineChart, calendar } from "./charts.js";
 import { editPage, download, printScore, clearDrafts } from "./edit.js";
 import { waveView, player, span } from "./wave.js";
@@ -378,8 +378,29 @@ async function studentPage(live, id) {
             field("時間（分）", input("minutes", { type: "number", min: 1, max: 600, value: "20", required: true, inputmode: "numeric" }))),
             field("曲", h("select", { name: "piece" }, h("option", { value: "" }, "指定しない"), s.pieces.map((p) => h("option", { value: String(p.id) }, p.title)))),
             field("メモ", input("memo", { maxlength: 1000 })), submit("記録する")))),
+        s.relation === "teacher" && strictSheet(s),
         s.classes.length > 0 && sheet("教室", h("ul", { class: "list" }, s.classes.map((c) => h("li", { style: { padding: ".5rem 0" } }, h("b", {}, c.school), h("div", {}, c.name, c.note && h("span", { class: "soft" }, `（${c.note}）`)),
           h("div", { class: "small soft" }, c.teachers.length ? `担当 ${c.teachers.map((t) => `${t}先生`).join("、")}` : "担当が決まっていません"))))))));
+}
+
+// 採点のきびしさ。先生が生徒ごとに決める
+function strictSheet(s) {
+  const notes = { 1: "弾けた所を大きく認めます。始めたばかりの方に。", 2: "小さなずれは、あまり引きません。", 3: "はじめの設定です。", 4: "間違いやずれを、はっきり点に出します。", 5: "発表会やコンクールの仕上げに。" };
+  const lost = { 1: 95, 2: 93, 3: 90, 4: 85, 5: 80 }; // 音を 1 割まちがえたときの「音の正確さ」
+  const pick = h("fieldset", { class: "pick levels" }, h("legend", {}, "5 段階から選んでください"), [1, 2, 3, 4, 5].map((v) =>
+    h("label", {}, h("input", { type: "radio", name: "level", value: String(v), checked: v === s.strict }), h("span", {}, h("b", {}, STRICT[v]), h("small", {}, notes[v], h("br"), `1 割まちがえると、音の正確さは ${lost[v]} 点`)))));
+  const work = h("p", { class: "small soft", "aria-live": "polite" }), here = turn;
+  // 点数の材料が残っていない古い採点は、録音から 1 件ずつ調べ直す
+  const redo = async (left) => { while (left && here === turn) { work.textContent = `前の録音を採点し直しています。あと ${left} 件です。`; ({ left } = await post(`/students/${s.id}/regrade`)); } };
+  if (s.old_grades) redo(s.old_grades).then(() => here === turn && route()).catch((e) => (work.textContent = e.message));
+  return sheet("採点のきびしさ", h("p", { class: "small soft" }, s.relation === "teacher" ? `${s.name}さんの録音に使います。担当の先生が何人かいるときは、全員で同じ設定を使います。` : "先生とつながると、先生が決めます。"),
+    form({}, async (f) => {
+      const v = +f.get("level"), { left } = await put(`/students/${s.id}/strict`, { level: v });
+      await redo(left);
+      if (here !== turn) return;
+      toast(`採点を「${STRICT[v]}」にしました。`); route();
+    }, pick, submit("この設定にする", "")), work,
+    h("p", { class: "small soft", style: { marginTop: ".5rem" } }, "変えると、これまでの録音の点数も新しい設定にそろえます。元の設定に戻せば、点数も戻ります。"));
 }
 
 function startSteps(s) {
@@ -417,6 +438,7 @@ async function sharePage(live, id) {
         h("button", { class: "btn main", type: "button", onclick: make("teacher", "先生") }, "先生を招待"),
         h("button", { class: "btn", type: "button", onclick: make("parent", "保護者") }, "保護者を招待")), out) :
         h("p", {}, s.managed ? "共有する相手は、アカウントを作った保護者が決めます。" : "共有する相手は、本人が決めます。")),
+      s.can_strict && s.relation !== "teacher" && strictSheet(s),
       s.managed && s.manager && sheet(`${s.name}さんのパスワード`, form({}, async (f, el) => {
         await post(`/children/${id}/password`, { password: f.get("password") }); el.reset(); toast("パスワードを変えました。");
       }, field("新しいパスワード", input("password", { type: "password", required: true, minlength: 8, autocomplete: "new-password" }), "8 文字以上"), submit("変える"))),
@@ -844,7 +866,8 @@ async function takePage(live, id) {
           h("div", { class: "skills" }, Object.entries(SKILLS).map(([k, label]) => h("div", { class: "skill" }, h("span", {}, label),
             sc[k] == null ? h("span", { class: "small soft", style: { gridColumn: "span 3" } }, "この範囲では採点しません") :
               [h("span", { class: "track" }, h("i", { style: { width: sc[k] + "%" } })), h("span", { class: "v num" }, sc[k]), h("span", { class: "small soft num" }, c?.scores[k] != null ? signed(c.scores[k]) : "")])),
-            h("p", { class: "small soft" }, `速さは ♩=${r.bpm ?? "ー"}（楽譜は ♩=${r.target_bpm}）。${c ? `右端は ${day(c.day)}の録音との差です。` : ""}`)))),
+            h("p", { class: "small soft" }, `速さは ♩=${r.bpm ?? "ー"}（楽譜は ♩=${r.target_bpm}）。${c ? `右端は ${day(c.day)}の録音との差です。` : ""}`),
+            h("p", { class: "small soft" }, "採点のきびしさ: ", h("b", {}, STRICT[r.level ?? 3]), "（5 段階の ", String(r.level ?? 3), "）")))),
         spotHome, listen, view?.el, panel.el, ok && legend(t.comments.some((n) => n.measure != null))),
       h("div", { class: "stack" },
         t.piece?.kind === "xml" && sheet("小節ごとの出来", detail),

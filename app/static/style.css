@@ -291,3 +291,5 @@ body:has(.deck, .bar-panel:not([hidden])) #toast { bottom: auto; top: 1rem }
 .wave-label { position: relative; height: 1.7rem; margin: 0 10px .4rem } .wave-label b { position: absolute; white-space: nowrap; background: var(--marker); color: #3d3000; border-radius: 999px; padding: .05rem .7rem; font-size: .85rem }
 .solo { max-width: 28rem; margin: auto } .solo .metro { max-width: none; gap: 1.4rem; grid-template-columns: minmax(0, 1fr) } .solo .pace label { font-size: 2.2rem } .solo .pace input { width: 6.5rem; padding: .4rem }
 .solo .beats { gap: 1rem; padding: .5rem 0 } .solo .beats i { width: 32px; height: 32px } .solo .beats i:first-child { width: 40px; height: 40px; margin: -4px }
+/* 採点のきびしさ */
+.levels { flex-direction: column; margin: .75rem 0 } .levels label { border-radius: 16px; align-items: flex-start; padding: .6rem 1rem } .levels span { display: grid } .levels small { font-weight: 400; color: var(--soft) } .levels input { margin-top: .25rem }

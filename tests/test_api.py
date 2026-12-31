@@ -347,3 +347,37 @@ def test_bar_is_found_in_each_recording(make, wav):
     assert m[4]["end"] == rows[0]["end"] and m[4]["end"] == m[5]["time"]
     assert s.get(f"/api/pieces/{pid}/bars/99").json() == []
     assert make("other").get(f"/api/pieces/{pid}/bars/4").status_code in (403, 404)
+
+
+def test_strictness_is_set_by_the_teacher_and_applies_to_all_takes(make):
+    import sqlite3
+    s, t, other = make("stu1"), make("tea1", "teacher"), make("tea2", "teacher")
+    pid = add_piece(s, s.uid)
+    ev = load("twinkle").events(0, None, "both", False)
+    wav = play(notes_of(ev, drop=(3, 9, 15, 20)), 90)
+    old = record(s, pid, wav).json()["id"]
+    total = lambda i: s.get(f"/api/practices/{i}").json()["result"]["scores"]["total"]  # noqa: E731
+    normal, url = total(old), f"/api/students/{s.uid}/strict"
+    assert s.put(url, json={"level": 1}).status_code == 200  # 先生がいない間は本人が決められる
+    easy = total(old)
+    code = s.post(f"/api/students/{s.uid}/invites", json={"kind": "teacher"}).json()["code"]
+    assert t.post("/api/redeem", json={"code": code}).status_code == 200
+    assert s.put(url, json={"level": 1}).status_code == 403
+    assert other.put(url, json={"level": 5}).status_code == 404
+    assert t.put(url, json={"level": 6}).status_code == 422
+    assert t.put(url, json={"level": 5}).json() == {"left": 0}
+    assert easy > normal > total(old)
+    new = record(s, pid, wav).json()["id"]
+    assert total(new) == total(old) and s.get(f"/api/practices/{new}").json()["compare"]["delta"] == 0
+    assert s.get(f"/api/practices/{new}").json()["result"]["level"] == 5
+    # 材料のない古い採点は、録音から調べ直す
+    con = sqlite3.connect(db.data_dir() / "app.db")
+    con.execute("UPDATE practices SET result=json_remove(result,'$.raw','$.level') WHERE id=?", (old,))
+    con.commit()
+    con.close()
+    assert t.put(url, json={"level": 4}).json() == {"left": 1}
+    assert s.get(f"/api/practices/{new}").json()["compare"] is None  # そろうまでは比べない
+    assert t.post(f"/api/students/{s.uid}/regrade").json() == {"left": 0}
+    assert total(old) == total(new)
+    t.put(url, json={"level": 3})
+    assert total(old) == normal

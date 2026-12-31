@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS users(
   email TEXT,                                -- 確認の済んだ通知先
   email_new TEXT, email_code TEXT, email_expires REAL,   -- 確認待ちの通知先
   email_parent INTEGER NOT NULL DEFAULT 0, email_new_parent INTEGER NOT NULL DEFAULT 0,   -- 生徒が登録した、保護者のアドレス
+  strict INTEGER NOT NULL DEFAULT 3,         -- 採点のきびしさ 1〜5（app/strict.py）
   pending INTEGER NOT NULL DEFAULT 0);       -- コードなしで登録し、まだ先生とつながっていない生徒
 CREATE TABLE IF NOT EXISTS sessions(
   token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -134,6 +135,8 @@ def _upgrade(con) -> None:
     if "t0" not in columns("comments"):
         for c in ("last INTEGER", "t0 REAL", "t1 REAL", "stamp TEXT"):
             con.execute(f"ALTER TABLE comments ADD COLUMN {c}")
+    if "strict" not in columns("users"):
+        con.execute("ALTER TABLE users ADD COLUMN strict INTEGER NOT NULL DEFAULT 3")
     if "pending" not in columns("users"):
         con.execute("ALTER TABLE users ADD COLUMN pending INTEGER NOT NULL DEFAULT 0")
     if "email_parent" not in columns("users"):

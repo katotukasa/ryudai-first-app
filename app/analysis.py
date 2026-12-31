@@ -14,6 +14,7 @@ import numpy as np
 from scipy.ndimage import maximum_filter1d
 from scipy.signal import resample_poly
 
+from . import strict
 from .score import Event, Score
 
 SR = 22050
@@ -22,7 +23,6 @@ FPS = SR / HOP
 LOW, KEYS = 21, 88
 HARMONICS = 12
 MAX_SECONDS = 15 * 60
-WEIGHTS = {"pitch": .35, "rhythm": .25, "melody": .15, "chord": .10, "flow": .15}
 NAMES = ["ド", "ド♯", "レ", "ミ♭", "ミ", "ファ", "ファ♯", "ソ", "ソ♯", "ラ", "シ♭", "シ"]
 
 
@@ -287,15 +287,6 @@ def _refine(flux: np.ndarray, frames: np.ndarray) -> np.ndarray:
 
 # ---------- 3. 採点 ----------
 
-def _ramp(v: float, good: float, bad: float) -> float:
-    return float(np.clip((bad - v) / (bad - good), 0, 1) * 100)
-
-
-def _mean(v, default=None):
-    v = [a for a in v if a is not None]
-    return float(np.mean(v)) if v else default
-
-
 def analyze(wav: bytes, score: Score, first: int = 0, last: int | None = None,
             hand: str = "both", repeats: bool = False,
             skip: frozenset[int] = frozenset()) -> dict:
@@ -353,7 +344,6 @@ def analyze(wav: bytes, score: Score, first: int = 0, last: int | None = None,
 
     if not per:
         return {**base, "ok": False, "reason": "弾いた所は、すべて採点から外した小節でした。"}
-    rhythm = {i: v for i, v in rhythm.items() if events[i].measure not in skip}
     n = sum(m["n"] for m in per.values())
     hit = sum(m["hit"] for m in per.values())
     extra = sum(len(m["extra"]) for m in per.values())
@@ -368,41 +358,27 @@ def analyze(wav: bytes, score: Score, first: int = 0, last: int | None = None,
                 "reason": "楽譜と合う所が短く、採点できませんでした。途中で止めても採点できますが、"
                           "2 小節くらいは続けて弾いてください。"}
 
-    measures = []
-    for i, m in sorted(per.items()):
-        pitch = 100 * m["hit"] / (m["n"] + .5 * len(m["extra"]))
-        rh = _mean(m["rh"])
-        total = pitch if rh is None else .6 * pitch + .4 * rh
-        measures.append({"i": i, "score": round(total), "pitch": round(pitch),
-                         "rhythm": None if rh is None else round(rh), "time": m["time"],
-                         "missed": m["missed"][:8], "extra": m["extra"][:8]})
-
-    # 流れ: 速さの揺れ・止まり・弾き直し
-    spread = float(np.median(np.abs(np.log2(spb / np.median(spb))))) if len(spb) else 0.0
+    # 点数の材料。流れは、速さの揺れ・止まり・弾き直しから決める
     beats = max(events[hi_ev].beat - events[lo_ev].beat, 1)
-    breaks = (stops + restarts) / max(beats / 16, 1)  # 4 小節あたりの中断
-    flow = max(0.0, _ramp(spread, .04, .35) - 15 * breaks)
-    scores = {
-        "pitch": 100 * hit / (n + .5 * extra),
-        "rhythm": _mean(rhythm.values()),
-        "melody": _mean([100.0 * g for g in melody]),
-        "chord": _mean([100.0 * c for c in chords]) if len(chords) >= 2 else None,
-        "flow": flow,
+    order = sorted(per.items())
+    raw = {
+        "measures": [[m["hit"], m["n"], len(m["extra"]), [round(e, 3) for e in m["rh"]]] for _, m in order],
+        "melody": [sum(map(bool, melody)), len(melody)],
+        "chord": [round(float(sum(chords)), 3), len(chords)] if len(chords) >= 2 else [0, 0],
+        "spread": round(float(np.median(np.abs(np.log2(spb / np.median(spb))))), 4) if len(spb) else 0.0,
+        "breaks": round((stops + restarts) / max(beats / 16, 1), 3),  # 4 小節あたりの中断
     }
-    used = {k: w for k, w in WEIGHTS.items() if scores[k] is not None}
-    total = sum(scores[k] * w for k, w in used.items()) / sum(used.values())
-    return {
-        **base, "ok": True, "reason": None,
-        "scores": {"total": round(total), **{k: None if v is None else round(v)
-                                             for k, v in scores.items()}},
+    return strict.grade({
+        **base, "ok": True, "reason": None, "raw": raw,
         "bpm": round(60 / float(np.median(spb))) if len(spb) else None,
         "restarts": restarts, "stops": stops,
         # 選んだ範囲の終わりまで弾かずに止めたとき、最後に弾いた小節
         "stopped": events[hi_ev].measure if events[hi_ev].measure != events[-1].measure else None,
         "tuning_cents": round(tuning * 100),
         "notes_total": n, "notes_hit": hit, "notes_extra": extra,
-        "measures": measures,
-    }
+        "measures": [{"i": i, "time": m["time"], "missed": m["missed"][:8], "extra": m["extra"][:8]}
+                     for i, m in order],
+    }, strict.NORMAL)
 
 
 def _detect_notes(H, events, visits, final):
@@ -470,7 +446,7 @@ def _detect_extras(H, events, visits, final, attack, level):
 
 
 def _rhythm(events, visits, onset):
-    """隣り合う音の間隔を、その周辺の速さから期待される間隔と比べる。"""
+    """隣り合う音の間隔を、その周辺の速さから期待される間隔と比べる。戻り値は、ずれの割合。"""
     idx, ratio, gaps = [], [], []
     for j in range(1, len(visits)):
         a, b = visits[j - 1].event, visits[j].event
@@ -495,7 +471,7 @@ def _rhythm(events, visits, onset):
         db, dt = gaps[k]
         want = db * local[k]
         err = max(0.0, abs(dt - want) - .02) / max(want, .25)
-        out[idx[k]] = _ramp(err, .06, .5)
+        out[idx[k]] = err
         if dt - want > max(local[k], .5):
             stops += 1
     return out, local, stops
