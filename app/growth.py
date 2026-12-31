@@ -34,6 +34,17 @@ def progress(measures: int, staves: int, takes: list[dict], skip=()) -> dict:
             "percent": round(100 * done / total) if total else 0}
 
 
+def bar_times(result: dict | None, seconds: float) -> dict[int, tuple[float, float]]:
+    """小節 → 録音の中の（始まり, 終わり）秒。弾き直した小節は、最後に弾いた所。"""
+    if not result or not result["ok"]:
+        return {}
+    rows = sorted((m["time"], m["i"]) for m in result["measures"] if m["time"] is not None)
+    ends = [t for t, _ in rows[1:]] + [seconds]
+    usual = sorted(e - t for (t, _), e in zip(rows, ends))[len(rows) // 2] if rows else 0
+    # 次の小節まで間が空いたとき（止まった、弾き終えた後の無音など）は、ふだんの長さの 1.5 倍で切る
+    return {i: (t, round(min(e, t + 1.5 * usual, seconds), 2)) for (t, i), e in zip(rows, ends)}
+
+
 def _shared(a: dict, b: dict) -> list[tuple[int, int]]:
     """2 回の録音に共通する小節の (小節, 点差 b-a)。"""
     old = {m["i"]: m["score"] for m in a["measures"]}

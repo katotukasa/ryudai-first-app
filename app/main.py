@@ -1151,6 +1151,20 @@ def piece(piece_id: int, user: User, con: DB):
             "trend": growth.trend(takes)}
 
 
+@app.get("/api/pieces/{piece_id}/bars/{bar}")
+def bar_history(piece_id: int, bar: int, user: User, con: DB):
+    """1 つの小節が、これまでの録音のどこにあるか。新しい順。"""
+    piece_of(con, user, piece_id)
+    out = []
+    for t in reversed(takes_of(con, piece_id)):
+        span = growth.bar_times(t["result"], t["seconds"]).get(bar)
+        if span and t["audio"]:
+            score = next(m["score"] for m in t["result"]["measures"] if m["i"] == bar)
+            out.append({"id": t["id"], "day": t["day"], "hand": t["hand"], "seconds": t["seconds"],
+                        "score": score, "start": span[0], "end": span[1]})
+    return out[:30]
+
+
 @app.get("/api/pieces/{piece_id}/score")
 def piece_score(piece_id: int, user: User, con: DB):
     p, _ = piece_of(con, user, piece_id)
@@ -1322,6 +1336,9 @@ def practice(practice_id: int, user: User, con: DB):
     if take["result"]:
         comp = growth.compare(take, [t for t in takes_of(con, p["id"]) if t["id"] < practice_id])
         tips = growth.advice(take, comp, meta["numbers"], meta["staves"])
+        ends = growth.bar_times(take["result"], take["seconds"])
+        for m in take["result"].get("measures", []):
+            m["end"] = ends[m["i"]][1] if m["i"] in ends else None
     comments = [dict(r) for r in con.execute(
         "SELECT c.id,c.measure,c.last,c.t0,c.t1,c.stamp,c.body,c.created,c.user_id=:me mine,u.name,u.role FROM comments c "
         "JOIN users u ON u.id=c.user_id WHERE practice_id=:p ORDER BY c.id",

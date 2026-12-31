@@ -21,6 +21,9 @@ export function scoreView(piece, { values = [], onpick, notes = [], pins = {} } 
   const paper = h("div", { class: "osmd" }), layer = h("div");
   const wait = h("p", { class: "soft" }, "楽譜を開いています…");
   box.append(wait, paper);
+  const flag = h("span", { class: "bar-flag" }), said = h("p", { class: "sr", "aria-live": "polite" });
+  box.append(said);
+  const name = (a, b) => `第${piece.meta.numbers[a]}${b > a ? `〜${piece.meta.numbers[b]}` : ""}小節`;
   let bars = [], selected = null, until = null, current = null;
   const off = new Set(piece.meta.skip);
   view.skip = (i) => { off.has(i) ? off.delete(i) : off.add(i); bars[i]?.classList.toggle("off", off.has(i)); return [...off]; };
@@ -33,6 +36,16 @@ export function scoreView(piece, { values = [], onpick, notes = [], pins = {} } 
     selected = i;
     until = last;
     bars.forEach((b, k) => b.classList.toggle("sel", i != null && k >= i && k <= last));
+    // 選んだ小節の番号を、楽譜の上に旗で出す
+    const at = bars[i];
+    flag.remove();
+    said.textContent = i == null ? "" : name(i, last);
+    if (at) {
+      flag.textContent = name(i, last);
+      layer.append(flag);
+      flag.style.left = Math.max(0, Math.min(parseFloat(at.style.left), paper.clientWidth - flag.offsetWidth)) + "px";
+      flag.style.top = Math.max(-18, parseFloat(at.style.top) - 24) + "px";
+    }
     if (scroll) bars[i]?.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   };
   (async () => {
@@ -58,9 +71,9 @@ export function scoreView(piece, { values = [], onpick, notes = [], pins = {} } 
           const pos = { left: a.AbsolutePosition.x * k + "px", top: (a.AbsolutePosition.y - 1.5) * k + "px" };
           const width = a.Size.width * k, v = values[i];
           bars[i] = h("button", { type: "button", class: `bar s${level(v)}${notes.includes(i) ? " noted" : ""}${off.has(i) ? " off" : ""}`,
-            "aria-label": `${piece.meta.numbers[i]}小節${v == null ? "" : ` ${v}点`}${notes.includes(i) ? " コメントあり" : ""}`, title: v == null ? null : `${v}点`,
+            "aria-label": `第${piece.meta.numbers[i]}小節${v == null ? "" : ` ${v}点`}${notes.includes(i) ? " コメントあり" : ""}`, title: `${name(i, i)}${v == null ? "" : ` ${v}点`}`,
             style: { ...pos, width: width + "px", height: (z.AbsolutePosition.y - a.AbsolutePosition.y + 7) * k + "px" },
-            onclick: () => onpick?.(i) });
+            onclick: () => { view.select(i); onpick?.(i); } });
           layer.append(bars[i]);
           if (pins[i]) layer.append(h("span", { class: "pin on-score", "aria-hidden": "true", style: { left: pos.left, top: parseFloat(pos.top) - 20 + "px" } }, pins[i].join("・")));
           const top = parseFloat(pos.top) - 18 + "px";

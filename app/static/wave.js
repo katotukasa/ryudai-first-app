@@ -3,11 +3,12 @@ import { h, s, get, clock } from "./ui.js";
 
 export const span = (a, b) => `${clock(a)}〜${clock(b)}`;
 
-export function waveView(id, audio, seconds, marks, { onrange, onmark }) {
+export function waveView(id, audio, seconds, marks, { onrange, onmark, onseek }) {
   const W = 1000, H = 100, total = () => Number.isFinite(audio.duration) ? audio.duration : seconds;
   const bars = s("g", { class: "bars" }), bands = s("g"), range = s("rect", { class: "range", y: 0, height: H, width: 0 }), head = s("rect", { class: "head-line", y: 0, height: H, width: 3 });
   const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", "aria-hidden": "true" }, bands, range, bars, head);
-  const pins = h("div", { class: "pins" }), box = h("div", { class: "wave" }, svg), el = h("div", {}, pins, box);
+  const label = h("b"), where = h("div", { class: "wave-label", hidden: true }, label);
+  const pins = h("div", { class: "pins" }), box = h("div", { class: "wave" }, svg), el = h("div", {}, pins, box, where);
   const x = (t) => Math.min(1, Math.max(0, t / total())) * W;
   let picking = false, from = null;
   const place = () => {
@@ -25,7 +26,7 @@ export function waveView(id, audio, seconds, marks, { onrange, onmark }) {
     if (Math.abs(e.clientX - from.x) > 6) from.moved = true;
     if (from.moved) onrange(...[from.t, time(e)].sort((a, b) => a - b));
   });
-  box.addEventListener("pointerup", (e) => { if (from && !from.moved) audio.currentTime = time(e); from = null; });
+  box.addEventListener("pointerup", (e) => { if (from && !from.moved) { audio.currentTime = time(e); if (!picking) onseek?.(time(e)); } from = null; });
   box.addEventListener("pointercancel", () => (from = null));
   const tick = () => head.setAttribute("x", x(audio.currentTime) - 1.5);
   audio.addEventListener("timeupdate", tick);
@@ -34,8 +35,15 @@ export function waveView(id, audio, seconds, marks, { onrange, onmark }) {
   place();
   return {
     el, total,
-    picking(on) { picking = on; box.classList.toggle("picking", on); if (!on) range.setAttribute("width", 0); },
+    picking(on) { picking = on; box.classList.toggle("picking", on); where.hidden = true; if (!on) range.setAttribute("width", 0); },
     range(a, b) { range.setAttribute("x", x(a)); range.setAttribute("width", Math.max(4, x(b) - x(a))); },
+    // 楽譜で選んだ小節の場所を、名前を付けて示す
+    bar(a, b, text) {
+      this.range(a, b); where.hidden = false; label.textContent = text;
+      const mid = (x(a) + x(b)) / 2 / W * 100;
+      label.style.left = `${mid}%`; label.style.transform = `translateX(-${mid}%)`;
+    },
+    clear() { range.setAttribute("width", 0); where.hidden = true; },
     active(no) { for (const c of [...bands.children]) c.classList.toggle("on", c.dataset.n === String(no)); },
   };
 }

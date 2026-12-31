@@ -333,3 +333,17 @@ def test_failed_take_can_be_graded_again(make, wav):
     assert t.post(f"/api/practices/{good}/grade").status_code == 403
     assert s.post(f"/api/practices/{good}/grade").json() == {"ok": True}
     assert s.get(f"/api/practices/{good}").json()["result"]["scores"]["total"] > 60
+
+
+def test_bar_is_found_in_each_recording(make, wav):
+    s = make("stu1")
+    pid = add_piece(s, s.uid)
+    a, b = (record(s, pid, wav).json()["id"] for _ in range(2))
+    rows = s.get(f"/api/pieces/{pid}/bars/4").json()
+    assert [r["id"] for r in rows] == [b, a]
+    # 4/4 拍子を ♩=90 で弾いた録音。5 小節目は .5 + 16 拍のところ
+    assert abs(rows[0]["start"] - (.5 + 16 * 60 / 90)) < .1 and abs(rows[0]["end"] - rows[0]["start"] - 4 * 60 / 90) < .15
+    m = s.get(f"/api/practices/{a}").json()["result"]["measures"]
+    assert m[4]["end"] == rows[0]["end"] and m[4]["end"] == m[5]["time"]
+    assert s.get(f"/api/pieces/{pid}/bars/99").json() == []
+    assert make("other").get(f"/api/pieces/{pid}/bars/4").status_code in (403, 404)

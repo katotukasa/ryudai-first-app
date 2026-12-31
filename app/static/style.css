@@ -211,7 +211,7 @@ main:has(.deck) { padding-bottom: 21rem }
 .piano .black { width: 28px; height: 60%; margin: 0 -14px; background: var(--ink); z-index: 1 }
 .piano .on { background: var(--blue-2) } .piano .black.on { background: var(--blue) }
 .piano small { font-size: .7rem }
-body:has(.deck) #toast { bottom: auto; top: 1rem }
+body:has(.deck, .bar-panel:not([hidden])) #toast { bottom: auto; top: 1rem }
 @media (max-height: 560px) { .piano { height: 72px } main:has(.deck) { padding-bottom: 15rem } }
 #print { position: absolute; left: -9999px; top: 0; width: 794px; background: #fff }
 @page { size: A4; margin: 0 }
@@ -279,3 +279,15 @@ body:has(.deck) #toast { bottom: auto; top: 1rem }
 .beats { display: flex; flex-wrap: wrap; gap: .6rem; justify-content: center }
 .beats i { width: 20px; height: 20px; border-radius: 50%; background: var(--blue-3) } .beats i:first-child { width: 26px; height: 26px; margin: -3px }
 .beats i.on { background: var(--blue) } .beats i.on:first-child { background: var(--red) }
+
+/* 選んだ小節 */
+.bar-flag { position: absolute; z-index: 3; white-space: nowrap; background: var(--ink); color: #fff; font: 700 .85rem/1.5 var(--round); padding: .05rem .7rem; border-radius: 999px; pointer-events: none }
+.bar.sel { background-color: rgba(255, 227, 110, .55) }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+.bar-panel { position: fixed; z-index: 5; left: 50%; bottom: .75rem; transform: translateX(-50%); width: min(36rem, calc(100vw - 1.5rem)); max-height: 46vh; overflow: auto; background: #fff; border: 2px solid var(--ink); border-radius: 22px; padding: .9rem 1.2rem .5rem; box-shadow: 0 8px 28px rgba(27, 42, 74, .22) }
+.bar-panel[hidden] { display: none } .bar-panel > .link { position: absolute; top: .4rem; right: 1.2rem } .bar-panel h3 { padding-right: 4rem; margin-bottom: .3rem }
+.bar-panel li { padding: .6rem 0; display: grid; gap: .5rem }
+.where-bar { position: relative; height: 12px; border-radius: 6px; background: var(--blue-3) } .where-bar i { position: absolute; top: 0; bottom: 0; background: var(--blue); border-radius: 6px }
+.wave-label { position: relative; height: 1.7rem; margin: 0 10px .4rem } .wave-label b { position: absolute; white-space: nowrap; background: var(--marker); color: #3d3000; border-radius: 999px; padding: .05rem .7rem; font-size: .85rem }
+.solo { max-width: 28rem; margin: auto } .solo .metro { max-width: none; gap: 1.4rem; grid-template-columns: minmax(0, 1fr) } .solo .pace label { font-size: 2.2rem } .solo .pace input { width: 6.5rem; padding: .4rem }
+.solo .beats { gap: 1rem; padding: .5rem 0 } .solo .beats i { width: 32px; height: 32px } .solo .beats i:first-child { width: 40px; height: 40px; margin: -4px }
