@@ -474,7 +474,12 @@ function barPanel() {
   const top = h("div"), piano = h("div"), body = h("div");
   const el = h("aside", { class: "bar-panel", hidden: true, "aria-label": "選んだ小節" }, top, piano, body, h("button", { class: "link", type: "button", onclick: () => (el.hidden = true) }, "閉じる"));
   let turn = 0;
-  return { el, show(title, ...kids) { top.replaceChildren(title); body.replaceChildren(...kids.filter(Boolean)); el.hidden = false; }, hide() { el.hidden = true; },
+  // 押した小節が、この欄に隠れたら見える所まで動かす
+  const reveal = () => {
+    const r = document.querySelector(".bar.sel")?.getBoundingClientRect(), under = r && r.bottom + 12 - el.getBoundingClientRect().top;
+    if (under > 0 && r.top < innerHeight) scrollBy({ top: Math.min(under, r.top - 40), behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  };
+  return { el, show(title, ...kids) { top.replaceChildren(title); body.replaceChildren(...kids.filter(Boolean)); el.hidden = false; reveal(); }, hide() { el.hidden = true; },
     // その小節で押さえる鍵
     async keys(view, i) {
       const mine = ++turn;
@@ -485,9 +490,7 @@ function barPanel() {
       const board = keyboard(k.notes, k.two);
       piano.replaceChildren(board.el);
       board.draw();
-      // 押した小節が、この欄に隠れたら見える所まで動かす
-      const r = document.querySelector(".bar.sel")?.getBoundingClientRect(), under = r && r.bottom + 12 - el.getBoundingClientRect().top;
-      if (under > 0 && r.top < innerHeight) scrollBy({ top: Math.min(under, r.top - 40), behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+      reveal();
     } };
 }
 // 録音全体のうち、その小節がどこか
