@@ -304,6 +304,41 @@ def test_interrupted_reading_is_resumed_once(make, monkeypatch):
     assert s.get(f"/api/pieces/{pid}").json()["status"] == "failed"
 
 
+def test_bars_are_read_from_a_picture(make, monkeypatch):
+    from app import omr
+    xml, seen = (SAMPLES / "ode.musicxml").read_bytes(), []
+    monkeypatch.setattr(omr, "recognize", lambda images: seen.append(len(images)) or xml)
+    s, other = make("stu1"), make("stu2")
+    pid = add_piece(s, s.uid)
+    before, files = s.get(f"/api/pieces/{pid}/score").content, len(list((db.data_dir() / "files").iterdir()))
+
+    def read(who=s, *up):
+        return who.post(f"/api/pieces/{pid}/clips", files=up or [("file", ("1.png", picture())), ("file", ("2.pdf", picture(fmt="PDF")))])
+
+    def result(key):
+        for _ in range(100):
+            d = s.get(f"/api/pieces/{pid}/clips/{key}").json()
+            if d["status"] != "reading":
+                return d
+            time.sleep(.05)
+
+    key = read().json()["id"]
+    assert result(key)["xml"] == xml.decode() and seen == [2]
+    # 曲は変わらず、写真も残らない。ほかの人や、ほかの曲からは見えない
+    assert s.get(f"/api/pieces/{pid}/score").content == before
+    assert len(list((db.data_dir() / "files").iterdir())) == files
+    assert read(other).status_code == 404 and other.get(f"/api/pieces/{pid}/clips/{key}").status_code == 404
+    assert s.get(f"/api/pieces/{add_piece(s, s.uid)}/clips/{key}").status_code == 404
+    assert read(s, ("file", ("a.musicxml", xml))).status_code == 422
+
+    def fail(_):
+        raise omr.NoStaff("五線がない")
+    monkeypatch.setattr(omr, "recognize", fail)
+    d = result(read().json()["id"])
+    assert d["status"] == "failed" and "左はし" in d["error"]
+    assert s.get(f"/api/pieces/{pid}/clips/{key}").status_code == 404  # 次を読んだら、前の結果は消える
+
+
 def test_edited_score(make):
     kid, xml = make("arranger"), (SAMPLES / "twinkle.musicxml").read_bytes()
     sid = kid.get("/api/me").json()["id"]

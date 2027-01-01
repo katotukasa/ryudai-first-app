@@ -1,5 +1,5 @@
 // 楽譜の編集画面と、楽譜のダウンロード・印刷
-import { h, s, post, put, form, field, input, toast, submit } from "./ui.js";
+import { h, s, get, post, put, form, field, input, radios, toast, submit } from "./ui.js";
 import { library } from "./score.js";
 import { withSolfa, circleSolfa, solfaRules, solfaOn } from "./solfa.js";
 import { ScoreDoc, EditError, midi, pitchOf } from "./xmledit.js";
@@ -77,11 +77,11 @@ export async function editPage(main, piece, { live, go }) {
   const dirty = () => doc.toString() !== saved;
 
   // ----- 楽譜 -----
-  const paper = h("div", { class: "osmd" }), ring = h("div", { class: "ring", hidden: true }), glow = h("div", { class: "glow", hidden: true });
-  const sheet = h("div", { class: "score editing", tabindex: "0", role: "application", "aria-label": "楽譜。矢印キーで音を選び、上下キーで高さを変えられます" }, h("div", { class: "on-paper" }, paper, glow, ring));
+  const paper = h("div", { class: "osmd" }), ring = h("div", { class: "ring", hidden: true }), glow = h("div", { class: "glow", hidden: true }), picked = h("div", { "aria-hidden": "true" });
+  const sheet = h("div", { class: "score editing", tabindex: "0", role: "application", "aria-label": "楽譜。矢印キーで音を選び、上下キーで高さを変えられます" }, h("div", { class: "on-paper" }, paper, glow, picked, ring));
   const osmd = new window.opensheetmusicdisplay.OpenSheetMusicDisplay(paper, { ...options, drawTitle: false, drawingParameters: "compact" });
   solfaRules(osmd);
-  let k = 10, barBoxes = [];
+  let k = 10, barBoxes = [], range = null, work = null;
 
   async function draw() {
     const small = sheet.clientWidth < 600;
@@ -123,6 +123,7 @@ export async function editPage(main, piece, { live, go }) {
       if (dist < d) { d = dist; best = p; }
     }
     if (!best) return;
+    if (work) return work.pick?.(best.ev.m);
     cur = best.ev;
     at = 0;
     if (!cur.rest && cur.notes.length > 1) {
@@ -161,6 +162,7 @@ export async function editPage(main, piece, { live, go }) {
 
   function change(fn, { sound, next } = {}) {
     stop();
+    if (work) closeWork();
     try {
       const where = keyOf(cur);
       doc.edit(fn);
@@ -190,10 +192,12 @@ export async function editPage(main, piece, { live, go }) {
     if (chord) return change(() => doc.addToChord(cur, p), { sound: [...cur.notes.map((x) => midi(pitchOf(x))), n] });
     change(() => doc.setPitch(cur, at, p), { sound: [n] });
   }
-  function move(dir) { const n = doc.step(cur, dir); if (n) { cur = n; at = 0; mark(true); if (!cur.rest) beep(cur.notes.map((x) => midi(pitchOf(x)))); } }
-  function history(which) { stop(); const where = keyOf(cur); doc[which](); cur = doc.find(where); at = 0; draft.set(piece.id, doc.toString()); draw(); }
+  function move(dir) { if (work) return; const n = doc.step(cur, dir); if (n) { cur = n; at = 0; mark(true); if (!cur.rest) beep(cur.notes.map((x) => midi(pitchOf(x)))); } }
+  function history(which) { stop(); if (work) closeWork(); const where = keyOf(cur); doc[which](); cur = doc.find(where); at = 0; draft.set(piece.id, doc.toString()); draw(); }
 
   function mark(scroll = true) {
+    picked.replaceChildren(...(range ? barBoxes.slice(range[0], range[1] + 1).filter(Boolean) : []).map((b) =>
+      h("div", { class: "picked", style: { left: b.x * k + "px", width: b.w * k + "px", top: (b.y - 1) * k + "px", height: (b.end - b.y + 2) * k + "px" } })));
     const p = places.find((o) => o.ev === cur), bar = barBoxes[cur.m];
     ring.hidden = !(p || bar);
     if (p) {
@@ -268,13 +272,140 @@ export async function editPage(main, piece, { live, go }) {
     h("div", { class: "tools" }, btn("◀", "前の音へ", () => move(-1)), btn("▶", "次の音へ", () => move(1)), status, play, undo, redo),
     row(...lens, dot, ...accs, btn("▲", "1 つ上の音へ", () => onNote(() => doc.shift(cur, at, 1))), btn("▼", "1 つ下の音へ", () => onNote(() => doc.shift(cur, at, -1))),
       chordBtn, btn("音を消す", "選んだ音を消して休符にする", () => change(() => doc.remove(cur, at)), "wide"),
-      btn("小節を足す", "この小節の後ろに、空の小節を足す", () => { const m = cur.m; change(() => doc.addBar(m)).then(() => { cur = doc.events.find((e) => e.m === m + 1 && e.staff === cur.staff) || cur; at = 0; mark(); }); }, "wide"),
-      btn("小節を消す", "この小節を消す", () => change(() => doc.removeBar(cur.m)), "wide"),
+      btn("空の小節を足す", "この小節の後ろに、空の小節を足す", () => { const m = cur.m; change(() => doc.addBar(m)).then(() => { cur = doc.events.find((e) => e.m === m + 1 && e.staff === cur.staff) || cur; at = 0; mark(); }); }, "wide"),
+      btn("画像から足す", "写真や PDF の楽譜を読み取って、小節を足す", () => addWork(), "wide"), btn("小節を消す", "小節をまるごと消す。続いた小節をまとめて消せる", () => cutWork(), "wide"),
       btn("別の動きを重ねる", "この小節の同じ段に、もう 1 つ別のリズムを書けるようにする", () => { let v; const { m, staff } = cur; change(() => { v = doc.addVoice(cur); }).then(() => { const n = v && doc.events.find((e) => e.m === m && e.staff === staff && e.voice === v); if (n) { cur = n; at = 0; mark(); } }); }, "wide")),
     piano));
 
+  // ----- 小節をまとめて消す・画像から足す。道具のかわりに、同じ場所に出す -----
+  const tools = deck.firstElementChild;
+  const num = (m) => doc.bars[m].number;
+  const select = (label, list, value, onchange) => h("label", {}, label, h("select", { onchange: (e) => onchange(+e.target.value) }, list.map(([v, t]) => h("option", { value: String(v), selected: v === value }, t))));
+  function openWork(title, body, { pick, close } = {}) {
+    if (work) closeWork();
+    stop();
+    const box = h("div", { class: "in work" }, h("div", { class: "row between" }, h("h2", {}, title), h("button", { class: "link", type: "button", onclick: () => closeWork() }, "やめる")), body);
+    work = { box, pick, close };
+    tools.hidden = true;
+    deck.append(box);
+  }
+  function closeWork() {
+    const w = work;
+    work = range = null;
+    w?.close?.();
+    w?.box.remove();
+    tools.hidden = false;
+    mark(false);
+  }
+  const go2 = (m) => { cur = doc.events.find((e) => e.m === m && e.staff === cur.staff) || doc.events.find((e) => e.m === m) || doc.events[0]; at = 0; mark(); };
+
+  // 選んだ小節が、下の道具のかげに隠れないようにする
+  const reveal = () => {
+    const el = picked.firstElementChild, r = el?.getBoundingClientRect(), low = deck.getBoundingClientRect().top;
+    if (r && (r.top < 10 || r.top + Math.min(r.height, 90) > low)) scrollBy({ top: r.top - Math.max(20, (low - r.height) / 2), behavior: "auto" });
+  };
+
+  function cutWork() {
+    const body = h("div");
+    let tapped = false;
+    const show = () => {
+      const all = doc.bars.map((b) => [b.m, `${b.number}小節`]), [a, b] = range, n = b - a + 1;
+      body.replaceChildren(h("p", { class: "small" }, "楽譜の小節を押しても選べます。続けて 2 か所押すと、その間をまとめて選びます。"),
+        h("div", { class: "row pair" }, select("ここから", all, a, (v) => set(v, Math.max(v, range[1]))), select("ここまで", all, b, (v) => set(Math.min(v, range[0]), v)),
+          h("button", { class: "btn red", type: "button", disabled: n === all.length, onclick: cut }, `${n} 小節を消す`)),
+        n === all.length ? h("p", { class: "error" }, "すべての小節は消せません。1 小節は残してください。") : "");
+      mark(false);
+      reveal();
+    };
+    const set = (a, b) => { range = [a, b]; show(); };
+    const cut = () => {
+      const [a, b] = range, name = a === b ? `${num(a)}小節` : `${num(a)}〜${num(b)}小節`, before = doc.past.length;
+      change(() => doc.removeBars(a, b)).then(() => { if (doc.past.length === before) return; go2(Math.min(a, doc.bars.length - 1)); toast(`${name}を消しました。「もどす」で元に戻せます。`); });
+    };
+    openWork("小節を消す", body, { pick: (m) => { tapped ? set(Math.min(m, range[0]), Math.max(m, range[1])) : set(m, m); tapped = !tapped; } });
+    set(cur.m, cur.m);
+  }
+
+  function addWork() {
+    const body = h("div");
+    let place = cur.m + 1, on = true, urls = [];
+    const places = () => select("足す場所", [[0, `${num(0)}小節の前`], ...doc.bars.map((b) => [b.m + 1, `${b.number}小節の後ろ`])], place, (v) => { place = v; spot(); });
+    const spot = () => { const m = Math.max(0, place - 1); range = [m, m]; mark(false); reveal(); };
+    const ask = (said) => {
+      const file = input("file", { type: "file", required: true, multiple: true, accept: ".jpg,.jpeg,.png,.pdf" });
+      body.replaceChildren(form({}, async (f) => {
+        const { id } = await post(`/pieces/${piece.id}/clips`, f), files = [...file.files];
+        body.replaceChildren(h("div", { class: "busy", role: "progressbar", "aria-label": "読み取り中" }, h("i")), h("p", {}, "楽譜を読み取っています。1 ページに 10〜40 秒ほどかかります。この画面のままお待ちください。"));
+        try {
+          let r, miss = 0;
+          while (on && live()) {
+            await new Promise((ok) => setTimeout(ok, 2000));
+            if (!on || !live()) return;
+            try { r = await get(`/pieces/${piece.id}/clips/${id}`); miss = 0; } catch (e) { if (e.status || ++miss > 5) throw e; continue; }
+            if (r.status === "failed") throw new Error(r.error);
+            if (r.status === "done") return await choose(new ScoreDoc(r.xml), files);
+          }
+        } catch (e) { if (on && live()) ask(e.message); }
+      }, said && h("p", { class: "error", role: "alert" }, said),
+        field("足したい所の写真か PDF", file, "段の左はし（ト音記号やヘ音記号のある所）から入るように写してください。要らない小節は、読み取ったあとに外せます"), submit("読み取る")));
+    };
+    async function choose(src, files) {
+      // ピアノの 2 段があれば、それを使う
+      const grand = src.bars[0].parts.find((p) => p && src.parts[p.part].staves >= 2), from = grand?.base ?? 0, rows = grand ? 2 : Math.min(2, src.staves);
+      const last = src.bars.length - 1, paper = h("div", { class: "osmd" }), shade = h("div"), onPaper = h("div", { class: "on-paper" }, paper, shade), menu = h("div", { class: "row pair" });
+      let a = 0, b = last, boxes = [], hand = Math.min(cur.staff, 1), tapped = false;
+      const all = src.bars.map((x) => [x.m, `${x.m + 1}番目`]);
+      const paint = () => shade.replaceChildren(...boxes.flatMap((x, m) => x && m >= a && m <= b ? [h("div", { class: "picked", style: { left: x.x + "px", width: x.w + "px", top: x.y + "px", height: x.h + "px" } })] : []));
+      const set = (x, y) => { a = x; b = y; controls(); paint(); };
+      const controls = () => menu.replaceChildren(select("ここから", all, a, (v) => set(v, Math.max(v, b))), select("ここまで", all, b, (v) => set(Math.min(v, a), v)), places(),
+        h("button", { class: "btn main", type: "button", onclick: add }, `${b - a + 1} 小節を足す`));
+      const add = () => {
+        const n = b - a + 1, where = place, map = {};
+        for (let i = 0; i < Math.min(rows, doc.staves); i++) map[rows === 1 && doc.staves > 1 ? hand : i] = from + i;
+        const size = doc.past.length;
+        const piece2 = new ScoreDoc(src.toString());
+        if (b < last) piece2.removeBars(b + 1, last);
+        if (a > 0) piece2.removeBars(0, a - 1);
+        change(() => doc.insertBars(where, piece2, map)).then(() => { if (doc.past.length === size) return; go2(where); toast(`${n} 小節を足しました。音が合っているか、「聞く」で確かめてください。`); });
+      };
+      urls = files.filter((f) => f.type.startsWith("image/")).map((f) => URL.createObjectURL(f));
+      const one = rows === 1 && doc.staves > 1 && radios("どちらの手に足しますか", "hand", [[0, "右手（上の段）"], [1, "左手（下の段）"]], hand);
+      if (one) one.onchange = (e) => (hand = +e.target.value);
+      body.replaceChildren(h("p", { class: "small" }, `${src.bars.length} 小節を読み取りました。元の画像と見比べて、足す小節を選んでください。色のついた小節を足します。`),
+        h("div", { class: "compare" }, h("div", { class: "score editing" }, onPaper), urls.length > 0 && h("div", {}, urls.map((u, i) => h("img", { src: u, alt: `元の画像 ${i + 1} 枚目` })))),
+        one || "", rows === 2 && doc.staves === 1 ? h("p", { class: "small" }, "この曲は 1 段なので、上の段だけを足します。") : "", menu);
+      controls();
+      const view = new window.opensheetmusicdisplay.OpenSheetMusicDisplay(paper, { ...options, drawTitle: false, drawingParameters: "compact", drawMeasureNumbers: false });
+      solfaRules(view);
+      await view.load(solfaOn() ? withSolfa(src.toString()) : src.toString());
+      if (!on || !live()) return;
+      view.zoom = .7;
+      view.render();
+      circleSolfa(paper);
+      boxes = view.GraphicSheet.MeasureList.map((st) => {
+        const g = st.filter(Boolean).map((x) => x.PositionAndShape);
+        if (!g.length) return null;
+        const y = Math.min(...g.map((o) => o.AbsolutePosition.y)) - 1, end = Math.max(...g.map((o) => o.AbsolutePosition.y)) + 5;
+        return { x: g[0].AbsolutePosition.x * 7, w: g[0].Size.width * 7, y: y * 7, h: (end - y) * 7 };
+      });
+      onPaper.addEventListener("click", (e) => {
+        const r = onPaper.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+        const m = boxes.findIndex((o) => o && x >= o.x && x <= o.x + o.w && y >= o.y - 10 && y <= o.y + o.h + 10);
+        if (m < 0) return;
+        tapped ? set(Math.min(m, a), Math.max(m, b)) : set(m, m);
+        tapped = !tapped;
+      });
+      paint();
+      spot();
+    }
+    openWork("画像から小節を足す", body, { pick: (m) => { place = m + 1; spot(); const s = body.querySelector(".pair label:nth-of-type(3) select"); if (s) s.value = String(place); }, close: () => { on = false; urls.forEach((u) => URL.revokeObjectURL(u)); } });
+    ask();
+    spot();
+  }
+
   const onkey = (e) => {
-    if (e.target.closest("input, textarea, select, form")) return;
+    if (work && e.key === "Escape") return closeWork();
+    if (work || e.target.closest("input, textarea, select, form")) return;
     const mod = e.ctrlKey || e.metaKey, code = e.key;
     const map = { ArrowLeft: () => move(-1), ArrowRight: () => move(1), ArrowUp: () => onNote(() => doc.shift(cur, at, mod ? 7 : 1)), ArrowDown: () => onNote(() => doc.shift(cur, at, mod ? -7 : -1)),
       Delete: () => change(() => doc.remove(cur, at)), Backspace: () => change(() => doc.remove(cur, at)) };
@@ -310,6 +441,7 @@ export async function editPage(main, piece, { live, go }) {
   main.replaceChildren(
     h("div", { class: "head" }, h("div", {}, h("a", { class: "back", href: review ? `#/p/${piece.id}/check` : `#/p/${piece.id}` }, review ? "楽譜の確認に戻る" : "曲に戻る"), h("h1", {}, `${piece.title}を編集`),
       h("p", { class: "soft" }, "楽譜の音符か休符を押して選び、下の道具で変えます。休符を選んで鍵盤を押すと、音符が入ります。")),
+      h("button", { class: "btn", type: "button", onclick: () => addWork() }, "画像から小節を足す"), h("button", { class: "btn", type: "button", onclick: () => cutWork() }, "小節を消す"),
       h("button", { class: "btn main", type: "button", onclick: () => ends.scrollIntoView({ block: "start" }) }, "保存・ダウンロードへ")),
     h("div", { class: "stack" }, resume || "", sheet,
       ends = h("div", { class: "cols even ends" },
@@ -326,5 +458,5 @@ export async function editPage(main, piece, { live, go }) {
   let width = sheet.clientWidth, timer;
   const watch = new ResizeObserver(() => { if (Math.abs(sheet.clientWidth - width) < 8) return; clearTimeout(timer); timer = setTimeout(() => { width = sheet.clientWidth; draw(); }, 200); });
   watch.observe(sheet);
-  return () => { stop(); audio?.close(); watch.disconnect(); clearTimeout(timer); removeEventListener("keydown", onkey); };
+  return () => { if (work) closeWork(); stop(); audio?.close(); watch.disconnect(); clearTimeout(timer); removeEventListener("keydown", onkey); };
 }

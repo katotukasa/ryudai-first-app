@@ -1092,6 +1092,18 @@ def start_reading(con, piece_id: int, student_id: int) -> None:
     con.execute("UPDATE pieces SET status='reading',error='' WHERE id=?", (piece_id,))
 
 
+def page_images(datas: list[bytes]) -> list[bytes]:
+    """写真と PDF を、ページごとの画像にする。写真でも PDF でもないものが混じっていれば空。"""
+    try:
+        pictures = [omr.is_picture(d) for d in datas]
+        images = [p for d in datas for p in omr.pages(d)] if all(pictures) else []
+    except omr.ReadError as e:
+        raise HTTPException(422, str(e)) from None
+    if len(images) > omr.MAX_PAGES:
+        raise HTTPException(422, f"楽譜は {omr.MAX_PAGES} ページまでです。")
+    return images
+
+
 @app.post("/api/students/{student_id}/pieces")
 def add_piece(student_id: int, user: User, con: DB, title: Annotated[str, Form(max_length=100)] = "",
               sample: Annotated[str, Form()] = "", file: Annotated[list[UploadFile] | None, File()] = None):
@@ -1107,14 +1119,7 @@ def add_piece(student_id: int, user: User, con: DB, title: Annotated[str, Form(m
         datas, stem = [read_upload(f) for f in file], Path(file[0].filename or "").stem
     else:
         raise HTTPException(422, "楽譜ファイルを選んでください。")
-    title = title.strip()
-    try:
-        pictures = [omr.is_picture(d) for d in datas]
-        images = [p for d in datas for p in omr.pages(d)] if all(pictures) else []
-    except omr.ReadError as e:
-        raise HTTPException(422, str(e)) from None
-    if len(images) > omr.MAX_PAGES:
-        raise HTTPException(422, f"楽譜は {omr.MAX_PAGES} ページまでです。")
+    title, images = title.strip(), page_images(datas)
 
     def insert(title, composer, kind, name, meta):
         return con.execute(
@@ -1239,6 +1244,30 @@ def replace_score(piece_id: int, user: User, con: DB, file: Annotated[UploadFile
     con.commit()
     db.drop_files([p["file"]])
     return {"ok": True}
+
+
+@app.post("/api/pieces/{piece_id}/clips")
+def read_clip(piece_id: int, user: User, con: DB, file: Annotated[list[UploadFile], File()]):
+    """編集中の楽譜に足す小節を、画像から読み取り始める。曲そのものは変えない。"""
+    piece_of(con, user, piece_id)
+    if len(file) > omr.MAX_PAGES:
+        raise HTTPException(422, f"楽譜は {omr.MAX_PAGES} ページまでです。")
+    images = page_images([read_upload(f) for f in file])
+    if not images:
+        raise HTTPException(422, "写真（JPEG、PNG）か PDF を選んでください。")
+    try:
+        return {"id": omr.read_clip(user["id"], piece_id, images)}
+    except omr.ReadError as e:
+        raise HTTPException(429, str(e)) from None
+
+
+@app.get("/api/pieces/{piece_id}/clips/{key}")
+def clip_result(piece_id: int, key: str, user: User, con: DB):
+    piece_of(con, user, piece_id)
+    c = omr.clip(key, user["id"], piece_id)
+    if not c:
+        raise HTTPException(404, "読み取りが途中で止まりました。もう一度、画像を選んでください。")
+    return {"status": c["status"], "error": c.get("error", ""), "xml": c.get("xml", "")}
 
 
 @app.delete("/api/pieces/{piece_id}")

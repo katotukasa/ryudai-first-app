@@ -552,7 +552,7 @@ async function piecePage(live, id) {
         h("tbody", {}, p.takes.toReversed().map((t) => h("tr", {}, h("td", {}, h("a", { href: `#/t/${t.id}` }, day(t.day))),
           h("td", {}, t.audio ? HAND[t.hand] + rangeText(t, p.meta) : "録音なし"), h("td", { class: "num" }, t.scores ? `${t.scores.total}点` : "ー"),
           h("td", { class: "num" }, t.bpm ? `♩=${t.bpm}` : "ー"), h("td", { class: "num" }, dur(t.seconds))))))) : h("p", { class: "empty" }, "まだ録音がありません。")),
-      p.kind === "xml" && sheet("楽譜の編集とダウンロード", h("p", {}, "音符を足したり直したりして、編曲した楽譜を新しい曲として保存できます。"),
+      p.kind === "xml" && sheet("楽譜の編集とダウンロード", h("p", {}, "音符や小節を足したり消したりして、編曲した楽譜を新しい曲として保存できます。小節は、写真からも足せます。"),
         h("div", { class: "row", style: { margin: ".9rem 0 .5rem" } }, h("a", { class: "btn main", href: `#/p/${id}/edit` }, "楽譜を編集する"),
           h("button", { class: "btn", type: "button", onclick: act(() => printScore(p)) }, "PDF・印刷"),
           h("button", { class: "btn", type: "button", onclick: act(() => download(p)) }, "MusicXML")),

@@ -5,6 +5,7 @@ export class EditError extends Error {}
 const TYPES = [["whole", 4], ["half", 2], ["quarter", 1], ["eighth", .5], ["16th", .25], ["32nd", .125]];
 const STEPS = "CDEFGAB", SEMI = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
 // note の子要素は、この順でないと正しい MusicXML にならない
+const INFO = ["footnote", "level", "divisions", "key", "time", "staves", "part-symbol", "instruments", "clef", "staff-details", "transpose", "directive", "measure-style"];
 const ORDER = ["grace", "cue", "chord", "pitch", "unpitched", "rest", "duration", "tie", "instrument", "footnote", "level", "voice", "type", "dot",
   "accidental", "time-modification", "stem", "notehead", "notehead-text", "staff", "beam", "notations", "lyric", "play"];
 
@@ -94,6 +95,7 @@ export class ScoreDoc {
         info.time = beats * div;
         info.cap = el.getAttribute("implicit") === "yes" && end ? end : Math.max(end, beats * div);
         info.end = pos;
+        info.after = div;
         bar.quarters = Math.max(bar.quarters, (end || beats * div) / div);
       });
       part.staves = staves;
@@ -108,13 +110,17 @@ export class ScoreDoc {
     const divs = [...this.root.getElementsByTagNameNS("*", "divisions")].map((d) => +d.textContent);
     let k = 1;
     while (divs.some((d) => (d * k) % 8)) k *= 2;
-    if (k > 1) for (const t of ["divisions", "duration", "offset"])
-      for (const el of this.root.getElementsByTagNameNS("*", t)) if (Number.isFinite(+el.textContent)) el.textContent = String(+el.textContent * k);
-    this.index();
+    this.refine(k);
     const used = new Set(this.events.map((e) => `${e.m}/${e.staff}`));
     for (const bar of this.bars) for (const info of bar.parts.filter(Boolean))
       for (let s = 1; s <= this.parts[info.part].staves; s++)
         if (!used.has(`${bar.m}/${info.base + s - 1}`)) { this.layer(info, s); this.index(); }
+  }
+
+  refine(k) {
+    if (k > 1) for (const t of ["divisions", "duration", "offset"])
+      for (const el of this.root.getElementsByTagNameNS("*", t)) if (Number.isFinite(+el.textContent)) el.textContent = String(+el.textContent * k);
+    this.index();
   }
 
   layer(info, lst) {
@@ -371,6 +377,7 @@ export class ScoreDoc {
     return this.layer(this.info(ev), ev.lst);
   }
   addBar(m) {
+    for (const e of this.events) if (e.m === m + 1 && e.at === 0) e.notes.forEach((n) => this.untie(e, n, "stop"));
     for (const info of this.bars[m].parts.filter(Boolean)) {
       const el = this.make("measure", null, { number: "0" });
       const time = this.timeAfter(info.part, m), staves = this.parts[info.part].staves;
@@ -390,25 +397,185 @@ export class ScoreDoc {
   }
   timeAfter(part, m) { return this.bars[m].parts[part].time; }
 
-  removeBar(m) {
-    if (this.bars.length === 1) throw new EditError("最後の 1 小節は消せません。");
-    for (const info of this.bars[m].parts.filter(Boolean)) {
-      if (kids(info.el, "barline").some((b) => kid(b, "repeat") || kid(b, "ending"))) throw new EditError("くり返し記号のある小節は消せません。");
-      for (const e of this.events) if (e.m === m && e.part === info.part) e.notes.forEach((n) => { this.untie(e, n); this.unslur(n); });
-      const next = info.el.nextElementSibling, prev = info.el.previousElementSibling;
-      // 調号・拍子・音部記号・速さは、次の小節に引きつぐ
-      if (next) next.prepend(...[...info.el.children].filter((c) => c.localName === "attributes" || c.localName === "direction" && c.getElementsByTagNameNS("*", "sound").length));
-      else if (prev) { kids(prev, "barline").filter((b) => b.getAttribute("location") === "right" && !kid(b, "repeat")).forEach((b) => b.remove()); prev.append(...kids(info.el, "barline")); }
-      info.el.remove();
+  // a〜b 小節目（0 始まり、両端を含む）を消す
+  removeBars(a, b = a) {
+    if (b - a + 1 >= this.bars.length) throw new EditError("すべての小節は消せません。1 小節は残してください。");
+    for (const e of this.events) if (e.m >= a && e.m <= b) e.notes.forEach((n) => { this.untie(e, n); this.unslur(n); });
+    for (const part of this.parts) {
+      const list = kids(part, "measure"), gone = list.slice(a, b + 1), prev = list[a - 1], next = list[b + 1];
+      this.keepRepeats(gone, prev, next);
+      if (next) {
+        // 調号・拍子・音部記号・速さは、次の小節に引きつぐ
+        const first = [...next.children].findIndex((c) => c.localName === "note");
+        const early = [...next.children].slice(0, first < 0 ? undefined : first);
+        const tempo = (c) => c.localName === "direction" && [...c.getElementsByTagNameNS("*", "sound")].some((x) => x.hasAttribute("tempo"));
+        const beat = gone.flatMap((el) => [...el.children].filter(tempo)).at(-1);
+        if (beat && !early.some(tempo)) next.prepend(beat);
+        this.lead(next, gone.flatMap((el) => kids(el, "attributes")));
+      } else if (prev) { // 曲の終わりの線は、新しい最後の小節へ
+        const end = kids(gone.at(-1), "barline").find((x) => x.getAttribute("location") !== "left" && kid(x, "bar-style"));
+        if (end) { const line = this.barline(prev, "right"); if (!kid(line, "repeat")) { drop(line, "bar-style"); line.prepend(kid(end, "bar-style")); } }
+      }
+      gone.forEach((el) => el.remove());
     }
-    this.renumber(m, -1);
+    this.renumber(a, a - b - 1);
+    this.index();
   }
+
+  // 消す範囲の外に相手が残る、くり返しと 1 番・2 番のかっこを、残る小節へ移す
+  keepRepeats(gone, prev, next) {
+    for (const tag of ["repeat", "ending"]) {
+      const open = [], shut = [];
+      for (const el of gone) for (const mark of kids(el, "barline").map((x) => kid(x, tag)).filter(Boolean)) {
+        if (mark.getAttribute("direction") === "forward" || mark.getAttribute("type") === "start") open.push(mark);
+        else open.length ? open.pop() : shut.push(mark);
+      }
+      for (const [mark, bar, side] of [[open.at(-1), next, "left"], [shut[0], prev, "right"]]) {
+        if (!mark || !bar) continue;
+        const style = kid(mark.parentNode, "bar-style"), line = this.barline(bar, side);
+        if (kid(line, tag)) continue;
+        if (tag === "repeat") { line.append(mark); if (style) { drop(line, "bar-style"); line.prepend(style); } }
+        else kid(line, "repeat") ? kid(line, "repeat").before(mark) : line.append(mark);
+      }
+    }
+  }
+  barline(bar, side) {
+    let line = kids(bar, "barline").find((x) => (x.getAttribute("location") || "right") === side);
+    if (!line) { line = this.make("barline", null, { location: side }); side === "left" ? bar.prepend(line) : bar.append(line); }
+    return line;
+  }
+
+  // 小節の頭に attributes をまとめて置く。同じ項目は、あとのもの（もともとその小節にあるもの）を優先する
+  lead(bar, list) {
+    const own = [];
+    for (const c of bar.children) { if (["note", "backup", "forward"].includes(c.localName)) break; if (c.localName === "attributes") own.push(c); }
+    const last = new Map();
+    for (const a of [...list, ...own]) for (const c of a.children) last.set(`${c.localName}/${c.getAttribute("number") || (c.localName === "clef" ? 1 : "")}`, c);
+    if (!last.size) return;
+    const box = this.make("attributes");
+    box.append(...[...last.values()].sort((x, y) => INFO.indexOf(x.localName) - INFO.indexOf(y.localName) || (+x.getAttribute("number") || 1) - (+y.getAttribute("number") || 1)));
+    [...list, ...own].forEach((a) => a.remove());
+    const left = kids(bar, "barline").find((x) => x.getAttribute("location") === "left");
+    left ? left.after(box) : bar.prepend(box);
+  }
+
+  // m 小節目の頭で効いている音部記号（段ごと）。before なら、その小節自身の指定は含めない
+  clefs(part, m, before = false) {
+    const now = {};
+    for (const [i, bar] of kids(this.parts[part], "measure").entries()) {
+      if (i > m || before && i === m) break;
+      for (const c of bar.children) {
+        if (i === m && ["note", "backup", "forward"].includes(c.localName)) break;
+        if (c.localName === "attributes") for (const f of kids(c, "clef")) now[f.getAttribute("number") || 1] = f;
+      }
+    }
+    return now;
+  }
+
+  // ほかの楽譜 src の小節を全部、at 小節目の前に入れる（at が小節の数なら最後）。
+  // map[この楽譜の段] = src の段。ない段は休みにする。調は、この楽譜のものを使う
+  insertBars(at, src, map) {
+    const count = src.bars.length, end = at === this.bars.length, near = Math.min(at, this.bars.length - 1), prior = Math.max(at - 1, 0);
+    for (const e of this.events) if (e.m === at && e.at === 0) e.notes.forEach((n) => this.untie(e, n, "stop"));
+    const gcd = (a, b) => b ? gcd(b, a % b) : a;
+    // 3 連符などが割り切れるように、時間の単位をそろえる
+    let k = 1;
+    for (const info of this.bars[prior].parts.filter(Boolean)) for (const e of src.events) k *= e.div / gcd(e.div, (at ? info.after : info.div) * k);
+    this.refine(k);
+    const sign = (c) => c ? `${text(c, "sign")}${text(c, "line") || ""}${text(c, "clef-octave-change") || ""}` : "";
+    this.parts.forEach((part, pi) => {
+      const info = this.bars[prior].parts[pi], div = at ? info.after : info.div, list = kids(part, "measure"), anchor = list[near], now = this.clefs(pi, at, at > 0), before = { ...now };
+      const made = src.bars.map((bar) => {
+        const el = this.make("measure", null, { number: "0" }), rows = [], clefs = [];
+        for (let st = 1; st <= part.staves; st++) {
+          const from = map[info.base + st - 1], evs = from == null ? [] : src.events.filter((e) => e.m === bar.m && e.staff === from);
+          if (from != null) {
+            const sp = src.parts.findIndex((p, i) => bar.parts[i] && from >= bar.parts[i].base && from < bar.parts[i].base + p.staves);
+            const clef = src.clefs(sp, bar.m)[from - bar.parts[sp].base + 1];
+            if (clef && sign(clef) !== sign(now[st])) { const c = this.doc.importNode(clef, true); if (part.staves > 1) c.setAttribute("number", st); else c.removeAttribute("number"); clefs.push(now[st] = c); }
+          }
+          const voices = [...new Set(evs.map((e) => e.voice))];
+          if (!voices.length) rows.push({ st, v: (st - 1) * 4 + 1, evs: [] });
+          voices.forEach((v, i) => rows.push({ st, v: (st - 1) * 4 + 1 + i, evs: evs.filter((e) => e.voice === v).sort((a, b) => a.pos - b.pos) }));
+        }
+        const long = Math.max(info.time, ...rows.flatMap((r) => r.evs).map((e) => Math.round((e.pos + e.dur) * div / e.div)));
+        const fill = (from, to, r) => {
+          const ev = { div, voice: String(r.v), lst: r.st, notes: [this.make("note")] };
+          if (part.staves > 1) this.put(ev.notes[0], this.make("staff", r.st));
+          try { el.append(...this.rests(from, to - from, ev)); }
+          catch { // 連符の途中など、ふつうの休符では埋まらない所
+            const n = ev.notes[0];
+            this.put(n, this.make("rest"));
+            this.put(n, this.make("duration", to - from));
+            this.put(n, this.make("voice", r.v));
+            el.append(n);
+          }
+        };
+        rows.forEach((r, i) => {
+          if (i) { const b = this.make("backup"); b.append(this.make("duration", long)); el.append(b); }
+          if (r.evs.every((e) => e.rest && !e.tuplet)) {
+            const n = this.make("note");
+            this.put(n, this.make("rest", null, { measure: "yes" }));
+            this.put(n, this.make("duration", long));
+            this.put(n, this.make("voice", r.v));
+            if (part.staves > 1) this.put(n, this.make("staff", r.st));
+            el.append(n);
+            return;
+          }
+          let pos = 0;
+          for (const e of r.evs) {
+            const p = Math.round(e.pos * div / e.div), d = Math.round(e.dur * div / e.div);
+            if (p < pos) continue;
+            if (p > pos) fill(pos, p, r);
+            const graces = [];
+            for (let g = e.notes[0].previousElementSibling; g && kid(g, "grace"); g = g.previousElementSibling) graces.unshift(g);
+            for (const n of [...graces, ...e.notes]) {
+              const c = this.doc.importNode(n, true);
+              drop(c, "voice", "staff", "duration", "stem", "accidental");
+              kid(c, "rest")?.removeAttribute("measure");
+              if (!kid(c, "grace")) this.put(c, this.make("duration", d));
+              this.put(c, this.make("voice", r.v));
+              if (part.staves > 1) this.put(c, this.make("staff", r.st));
+              el.append(c);
+            }
+            pos = p + d;
+          }
+          if (pos < long) fill(pos, long, r);
+        });
+        if (clefs.length) { const a = this.make("attributes"); a.append(...clefs); el.prepend(a); }
+        return el;
+      });
+      end ? anchor.after(...made) : anchor.before(...made);
+      if (end) { // 曲の終わりの線を、新しい最後の小節へ
+        const line = kids(anchor, "barline").find((x) => x.getAttribute("location") !== "left" && !kid(x, "repeat") && !kid(x, "ending"));
+        if (line) made.at(-1).append(line);
+        return;
+      }
+      if (at === 0) { // はじめの調号・拍子・速さを、新しい最初の小節へ
+        const head = [];
+        for (const c of [...anchor.children]) {
+          if (["note", "backup", "forward"].includes(c.localName)) break;
+          if (c.localName === "attributes" || c.localName === "direction" && c.getElementsByTagNameNS("*", "sound").length) head.push(c);
+        }
+        for (const c of head) if (c.localName === "direction") made[0].prepend(c);
+        this.lead(made[0], head.filter((c) => c.localName === "attributes"));
+      }
+      // 音部記号が変わったままなら、続きの小節で元にもどす
+      const back = Object.keys(now).filter((st) => before[st] && sign(now[st]) !== sign(before[st]));
+      if (back.length) { const a = this.make("attributes"); a.append(...back.map((st) => before[st].cloneNode(true))); this.lead(anchor, [a]); }
+    });
+    this.renumber(at, count);
+    this.index();
+  }
+  // from 番目から、by > 0 なら足した by 小節に番号をふって後ろを送り、by < 0 なら後ろをつめる
   renumber(from, by) {
     for (const part of this.parts) {
       const list = kids(part, "measure"), before = parseInt(list[from - 1]?.getAttribute("number"));
+      const old = parseInt(list[by]?.getAttribute("number"));
+      const first = from > 0 ? (Number.isNaN(before) ? 1 : before + 1) : Number.isNaN(old) ? 1 : old;
       list.slice(from).forEach((el, i) => {
         const n = el.getAttribute("number");
-        if (by > 0 && i === 0) el.setAttribute("number", Number.isNaN(before) ? "1" : before + 1);
+        if (i < by) el.setAttribute("number", first + i);
         else if (/^\d+$/.test(n)) el.setAttribute("number", +n + by);
       });
     }

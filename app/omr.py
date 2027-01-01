@@ -8,7 +8,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import traceback
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -24,6 +27,10 @@ _queue = ThreadPoolExecutor(1)  # 重いので 1 曲ずつ
 
 class ReadError(ValueError):
     """利用者にそのまま見せられる読み取りエラー。"""
+
+
+class NoStaff(ReadError):
+    pass
 
 
 def is_picture(data: bytes) -> bool:
@@ -101,7 +108,7 @@ def recognize(images: list[bytes]) -> bytes:
             if run.returncode != 2:  # 2 = 五線が見つからない
                 print(run.stderr[-3000:], file=sys.stderr)
                 raise ReadError("楽譜の読み取り中に問題が起きました。もう一度お試しください。")
-    raise ReadError("五線が見つかりませんでした。明るい所で、楽譜の真上から、ページ全体が入るように撮ってください。")
+    raise NoStaff("五線が見つかりませんでした。明るい所で、楽譜の真上から、ページ全体が入るように撮ってください。")
 
 
 def enqueue(piece_id: int) -> None:
@@ -145,3 +152,46 @@ def _job(piece_id: int) -> None:
         con.commit()
     finally:
         con.close()
+
+
+# ---------- 編集中の楽譜に足す小節 ----------
+# 結果は編集画面が受け取るまでの間だけメモリに置き、写真も保存しない。サーバーが止まったら撮り直してもらう。
+
+CLIP_KEEP = 1800
+_clips: dict[str, dict] = {}
+_clips_lock = threading.Lock()
+
+
+def read_clip(user_id: int, piece_id: int, images: list[bytes]) -> str:
+    with _clips_lock:
+        for k in [k for k, c in _clips.items() if c["status"] != "reading" and time.time() - c["at"] > CLIP_KEEP]:
+            del _clips[k]
+        if any(c["user"] == user_id and c["status"] == "reading" for c in _clips.values()):
+            raise ReadError("前の画像を読み取り中です。終わってから、もう一度お試しください。")
+        # 受け取り済みか、使われなかった結果は残さない
+        for k in [k for k, c in _clips.items() if c["user"] == user_id]:
+            del _clips[k]
+        key = uuid.uuid4().hex
+        _clips[key] = {"user": user_id, "piece": piece_id, "status": "reading", "at": time.time()}
+    _queue.submit(_clip_job, key, images)
+    return key
+
+
+def clip(key: str, user_id: int, piece_id: int) -> dict | None:
+    c = _clips.get(key)
+    return c if c and (c["user"], c["piece"]) == (user_id, piece_id) else None
+
+
+def _clip_job(key: str, images: list[bytes]) -> None:
+    try:
+        xml = recognize(images)
+        sc.parse(xml)
+        done = {"status": "done", "xml": xml.decode()}
+    except NoStaff:
+        done = {"status": "failed", "error": "五線が見つかりませんでした。段の左はし（ト音記号やヘ音記号のある所）から入るように写してください。"}
+    except (ReadError, sc.ScoreError) as e:
+        done = {"status": "failed", "error": str(e)}
+    except Exception:
+        traceback.print_exc()
+        done = {"status": "failed", "error": "楽譜の読み取り中に問題が起きました。もう一度お試しください。"}
+    _clips[key] = {**_clips[key], **done, "at": time.time()}
