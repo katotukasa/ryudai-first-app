@@ -1,5 +1,6 @@
 import { h, level, hanamaru } from "./ui.js";
 import { parse, readNotes } from "./notes.js";
+import { marker, marksOn, setMarks } from "./marks.js";
 import { withSolfa, circleSolfa, solfaRules, solfaOn, setSolfa } from "./solfa.js";
 
 let loading;
@@ -18,13 +19,22 @@ export const pagesView = (piece) => h("div", { class: "score pages" }, Array.fro
 export function scoreView(piece, { values = [], onpick, notes = [], pins = {} } = {}) {
   const box = h("div", { class: "score" });
   const url = `/api/pieces/${piece.id}/score`;
-  const view = { el: box, now() {}, select() {}, keys: async () => null };
+  const view = { el: box, now() {}, select() {}, keys: async () => null, marks() {}, at() {} };
   if (piece.kind === "file") return { ...view, el: pagesView(piece) };
   const paper = h("div", { class: "osmd" }), layer = h("div");
   const wait = h("p", { class: "soft" }, "楽譜を開いています…");
   const solfa = h("input", { type: "checkbox", checked: solfaOn() });
   const bar = h("div", { class: "solfa-bar", hidden: true }, h("label", { class: "check" }, solfa, "ドレミをふる"), h("span", { class: "small soft" }, "○ は、半音変わる音（♯や♭）です"));
-  box.append(wait, bar, paper);
+  const marked = h("input", { type: "checkbox", checked: marksOn() }), key = h("div", { class: "marks-key small", hidden: true }, h("span", {}, h("i", { class: "hit" }), "弾けた音"), h("span", {}, h("i", { class: "miss" }), "外した音"), h("span", {}, h("i", { class: "tag" }, "ラ"), "代わりに弾いた音"));
+  const marksLine = h("div", { class: "solfa-bar", hidden: true }, h("label", { class: "check" }, marked, "弾いた音に印をつける"), key);
+  box.append(wait, bar, marksLine, paper);
+  const ink = marker(paper);
+  const showMarks = () => { key.hidden = !marked.checked; ink.show(marked.checked); };
+  marked.onchange = () => { setMarks(marked.checked); showMarks(); };
+  // 音ごとの印。notes は [小節, 拍, 段, 鍵, 弾けたか]、wrong は [小節, 拍, 段, 代わりに弾いた鍵]
+  view.marks = (marks, fresh) => { marksLine.hidden = false; showMarks(); ink.add(marks, fresh); };
+  // いま弾いている所
+  view.at = (m, pos) => ink.at(m, pos);
   const flag = h("span", { class: "bar-flag" }), said = h("p", { class: "sr", "aria-live": "polite" });
   box.append(said);
   const name = (a, b) => `第${piece.meta.numbers[a]}${b > a ? `〜${piece.meta.numbers[b]}` : ""}小節`;
@@ -76,6 +86,7 @@ export function scoreView(piece, { values = [], onpick, notes = [], pins = {} } 
         layer.remove();
         osmd.render();
         circleSolfa(paper);
+        ink.drawn(osmd);
         bar.hidden = false;
         bar.lastChild.hidden = !solfa.checked;
         wait.remove();

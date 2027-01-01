@@ -38,7 +38,8 @@ export async function fileToWav(file) {
   } finally { ctx.close(); }
 }
 
-export async function record(onlevel) {
+// onsound には、届いた音をそのまま渡す
+export async function record(onlevel, onsound) {
   if (!navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode)
     throw new Error("この接続では録音できません。https で開くか、下から録音ファイルを選んでください。");
   let stream;
@@ -62,6 +63,7 @@ export async function record(onlevel) {
       let peak = 0;
       for (const v of data) peak = Math.max(peak, Math.abs(v));
       onlevel(peak, n / ctx.sampleRate);
+      onsound?.(data, ctx.sampleRate);
     };
     ctx.createMediaStreamSource(stream).connect(tap);
   } catch (e) { close(); throw e; }

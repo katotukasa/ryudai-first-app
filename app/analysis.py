@@ -306,17 +306,20 @@ def analyze(wav: bytes, score: Score, first: int = 0, last: int | None = None,
     # 弾き直した所は最後の 1 回を採点する
     final = {v.event: j for j, v in enumerate(visits)}
     onset = _refine(flux, np.array([v.frame for v in visits]))
-    present, level, attack = _detect_notes(H, events, visits, final)
+    present, level, attack = _detect_notes(H, events, visits, final, flux)
     lo_ev, hi_ev = _solid(present, events, final)
     final = {e: j for e, j in final.items() if lo_ev <= e <= hi_ev}
     kept = [j for j in range(min(final.values()), max(final.values()) + 1) if lo_ev <= visits[j].event <= hi_ev]
     restarts = sum(visits[b].event <= visits[a].event for a, b in zip(kept, kept[1:]))
-    extras = _detect_extras(H, events, visits, final, attack, level)
+    extras = _place(_detect_extras(H, events, visits, final, attack, level), events, visits, final)
+    instead = _instead(H, events, visits, final, present, attack, level)
     rhythm, spb, stops = _rhythm(events, [visits[j] for j in kept], onset[kept])
     heard = sim[visits[kept[0]].frame:visits[kept[-1]].frame + int(FPS)]
     match = float(np.nanmean(heard)) if np.isfinite(heard).any() else 0.0
     per: dict[int, dict] = {}
     chords, melody = [], []
+    marks: dict[tuple, bool] = {}
+    wrong: set[tuple] = set()
     for i in range(lo_ev, hi_ev + 1):
         ev = events[i]
         if ev.measure in skip:
@@ -329,6 +332,12 @@ def analyze(wav: bytes, score: Score, first: int = 0, last: int | None = None,
         m["hit"] += sum(got)
         m["missed"] += [note_name(n.midi) for n, g in zip(ev.notes, got) if not g]
         m["extra"] += [note_name(p) for p in extras.get(i, [])]
+        for note, g in zip(ev.notes, got):
+            # くり返しで 2 回弾いた音は、1 回でも外していれば、外した音として残す
+            at = (ev.measure, ev.pos, note.staff, note.midi)
+            marks[at] = marks.get(at, True) and bool(g)
+        for p in {*extras.get(i, []), *instead.get(i, [])}:
+            wrong.add((ev.measure, ev.pos, _staff_of(p, ev, hits), p))
         if i in rhythm:
             m["rh"].append(rhythm[i])
         if i in final:
@@ -378,10 +387,12 @@ def analyze(wav: bytes, score: Score, first: int = 0, last: int | None = None,
         "notes_total": n, "notes_hit": hit, "notes_extra": extra,
         "measures": [{"i": i, "time": m["time"], "missed": m["missed"][:8], "extra": m["extra"][:8]}
                      for i, m in order],
+        # 楽譜に印をつけるための、音ごとの結果。小節、小節の頭からの拍、段、鍵、（弾けたか）
+        "marks": {"notes": [[*k, int(g)] for k, g in sorted(marks.items())], "wrong": [list(k) for k in sorted(wrong)]},
     }, strict.NORMAL)
 
 
-def _detect_notes(H, events, visits, final):
+def _detect_notes(H, events, visits, final, flux):
     """各イベントの各音について、鳴り始めの強さから弾けたかどうかを決める。"""
     T = H.shape[1]
     raw: dict[int, dict[int, float]] = {}
@@ -398,29 +409,124 @@ def _detect_notes(H, events, visits, final):
             raw[e][n.midi] = float(row[a:b].max() - .8 * before)
     allv = [v for d in raw.values() for v in d.values()]
     ref = float(np.percentile(allv, 70)) if allv else 1.0
+    knocks = [flux[a * HOP // FINE:b * HOP // FINE].max(initial=0) for a, b in windows.values()]
+    usual = float(np.median(knocks)) if knocks else 1.0
     present, level = {}, {}
     order = sorted(raw)
     for k, e in enumerate(order):
         near = [v for q in order[max(0, k - 4):k + 5] for v in raw[q].values()]
         lv = max(float(np.median(near)), .4 * ref)
         level[e] = lv
-        present[e] = {p: v > NOTE_ON * lv for p, v in raw[e].items()}
+        present[e] = {p: bool(v > NOTE_ON * lv) for p, v in raw[e].items()}
+        # 余韻の残る同じ鍵の弾き直しは、音量がほとんど増えない。ほかに打鍵を説明する音がなければ、
+        # 打鍵の立ち上がりがあり、その音が鳴り続けていることで、弾けたとみなす
+        if k and not any(present[e].values()) and not events[e].ornament:
+            a, b = windows[e]
+            before = {n.midi for n in events[order[k - 1]].notes}
+            knock = flux[a * HOP // FINE:b * HOP // FINE]
+            up = H[:, a:b].max(axis=1) - H[:, max(a - 4, 0):max(a, 1)].min(axis=1)
+            up[[n - LOW + d for n in raw[e] for d in (0, 12, 19, 24, 28, 31) if n - LOW + d < KEYS]] = 0
+            if len(knock) and knock.max() > KNOCK * usual and up.max() < EXTRA_ON * lv:
+                for p in raw[e]:
+                    present[e][p] = p in before and bool(H[p - LOW, a:b].max() > .6 * lv)
     return present, level, raw
 
 
 NOTE_ON = .38  # 上げるとミスを多く見つけ、正しい音の誤判定も増える（tools/benchmark.py で確認）
 EXTRA_ON = .55
+KNOCK = .4
 MATCH_MIN = .45
 SHORT_MIN = .6
 # 対応づけの、合わない音の底・途中から弾き始める不利・遠くへ飛ぶ不利・すぐ前へ戻る不利
 FLOOR, START, FAR, RETRY, FAR_BACK = .55, 12.0, .15, 5.0, .3
 
 
+def _pace(events, visits) -> float:
+    """1 拍あたりのコマ数。"""
+    gaps = [(q.frame - p.frame) / (events[q.event].beat - events[p.event].beat)
+            for p, q in zip(visits, visits[1:]) if q.event == p.event + 1]
+    return float(np.median(gaps)) if gaps else 0.0
+
+
+def _place(extras, events, visits, final) -> dict[int, list[int]]:
+    """楽譜にない音を、弾くはずだった音の所へ寄せる。
+
+    違う鍵を弾くと、その位置は「弾いていない」と見なされ、音は 1 つ前の位置の続きに入る。
+    次に合った所までの時間の中で、いつ鳴ったかから、どの位置のつもりだったかを決める。
+    """
+    out: dict[int, list[int]] = {}
+    pace = _pace(events, visits)
+    for e, found in extras.items():
+        j = final[e]
+        a, nxt = visits[j].frame, visits[j + 1] if j + 1 < len(visits) else None
+        # 弾き直して次の音に合うまでの間に鳴った音は、次の音の間違いとみなす
+        step = pace * (events[e + 1].beat - events[e].beat) if e + 1 in final else 0
+        for frame, p in found:
+            to = e
+            if nxt and nxt.event > e + 1 and nxt.frame > a:
+                b0, b1 = events[e].beat, events[nxt.event].beat
+                beat = b0 + (b1 - b0) * (frame - a) / (nxt.frame - a)
+                to = min(range(e, nxt.event), key=lambda k: abs(events[k].beat - beat))
+            elif nxt and nxt.event == e + 1 and step and frame - a > .6 * step:
+                to = e + 1
+            out.setdefault(to, []).append(p)
+    return out
+
+
+def _instead(H, events, visits, final, present, attack, level) -> dict[int, list[int]]:
+    """外した音の代わりに、どの鍵が鳴ったか。
+
+    前後の音と同じ鍵を弾いた間違いは、時刻を絞らないと見分けられないので、弾くはずだった
+    瞬間の近くだけを見る。点数には使わず、楽譜の印だけに使う。
+    """
+    out: dict[int, list[int]] = {}
+    order, pace = sorted(final), _pace(events, visits)
+    for e, c in zip(order, order[1:] + [None]):
+        a = visits[final[e]].frame
+        z = visits[final[c]].frame if c is not None else H.shape[1]
+        spots = [(e, a)]
+        if c is not None and z > a:
+            b0, b1 = events[e].beat, events[c].beat
+            spots += [(k, round(a + (z - a) * (events[k].beat - b0) / max(b1 - b0, 1e-6))) for k in range(e + 1, c)]
+            # 次の音に合うまでに間があるときは、弾くはずだった頃に、違う音を弾いて直したのかもしれない
+            due = a + pace * (b1 - b0)
+            if c == e + 1 and pace and z - due > max(.5 * (due - a), 8):
+                spots.append((c, round(due)))
+        for k, f in spots:
+            ev, hits = events[k], present.get(k, {}) if k != c else {}
+            lost = [n.midi for n in ev.notes if not hits.get(n.midi, False)]
+            if not lost or ev.ornament:
+                continue
+            lo, hi = max(f - 4, a + 4 if k != e else 0), min(f + 7, z - 3)
+            if hi <= lo:
+                continue
+            seg = H[:, lo:hi].max(axis=1) - H[:, max(lo - 4, 0):lo + 1].min(axis=1)
+            need = EXTRA_ON * max([level[e], *attack[e].values()])
+            struck = [n.midi for n in ev.notes if hits.get(n.midi, False)]
+            found: list[int] = []
+            for q in np.argsort(-seg):
+                p = int(q) + LOW
+                if seg[q] < need or len(found) >= len(lost):
+                    break
+                if p in lost or p in struck or any(abs(p - x) in (1, 12, 19, 24, 28, 31, 34, 36) for x in struck + found):
+                    continue
+                found.append(p)
+            if found:
+                out[k] = [*out.get(k, []), *found]
+    return out
+
+
+def _staff_of(p: int, ev: Event, hits: dict[int, bool]) -> int:
+    """楽譜にない音を書く段。同じ時に外した音があれば、その代わりに弾いたとみなす。"""
+    missed = [n for n in ev.notes if not hits.get(n.midi, False)] or ev.notes
+    return min(missed, key=lambda n: abs(n.midi - p)).staff
+
+
 def _detect_extras(H, events, visits, final, attack, level):
-    """楽譜にない鍵が、周りの音と同じくらい強く鳴り始めた所。"""
+    """楽譜にない鍵が、周りの音と同じくらい強く鳴り始めた所。位置ごとの (コマ, 鍵)。"""
     up = np.zeros_like(H)
     up[:, 3:] = H[:, 3:] - H[:, :-3]
-    out: dict[int, list[int]] = {}
+    out: dict[int, list[tuple[int, int]]] = {}
     for e, j in final.items():
         near = events[max(0, e - 1):e + 2]
         if any(ev.ornament for ev in near):
@@ -439,9 +545,9 @@ def _detect_extras(H, events, visits, final, attack, level):
             # 期待音そのもの・倍音・オクターブ下への漏れは誤検出とみなす
             if p in expected or any(p - q in (12, 19, 24, 28, 31, 34, 36, -12, -19) for q in expected):
                 continue
-            if any(abs(p - q) == 1 for q in out.get(e, [])):
+            if any(abs(p - q) == 1 for _, q in out.get(e, [])):
                 continue
-            out.setdefault(e, []).append(p)
+            out.setdefault(e, []).append((a + int(seg[k].argmax()), p))
     return out
 
 

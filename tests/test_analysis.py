@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pytest
 
@@ -141,3 +143,18 @@ def test_other_music_is_not_scored_as_the_start_of_a_long_piece():
     s.ev = [e for e in s.ev if e.measure >= 40]
     r = analysis.analyze(play([(i * .5, .45, p) for i, p in enumerate((61, 75, 58, 66, 80, 53, 71, 64) * 4)], 92), s)
     assert not r["ok"]
+
+
+def test_marks_name_each_note_and_the_wrong_key():
+    s = load("minuet")
+    ev = s.events()
+    k = 26  # 右手の 1 音を、2 半音高く弾く
+    target = next(n for n in ev[k].notes if n.staff == 1)
+    played = [(e.beat, n.dur, n.midi + 2 * (i == k and n is target)) for i, e in enumerate(ev) for n in e.notes]
+    marks = analysis.analyze(play(played, 90), s)["marks"]
+    at = [ev[k].measure, ev[k].pos, 1]
+    assert [*at, target.midi, 0] in marks["notes"]
+    assert [*at, target.midi + 2] in marks["wrong"]
+    assert sum(not m[4] for m in marks["notes"]) <= 4
+    assert len(marks["notes"]) == sum(len(e.notes) for e in ev)
+    json.dumps(marks)

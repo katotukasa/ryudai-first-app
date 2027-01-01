@@ -1179,6 +1179,18 @@ def piece_score(piece_id: int, user: User, con: DB):
     return FileResponse(db.file_path(p["file"]), media_type="application/xml", filename=f"score-{piece_id}.musicxml")
 
 
+@app.get("/api/pieces/{piece_id}/events")
+def piece_events(piece_id: int, user: User, con: DB, first: int = 0, last: int | None = None,
+                 hand: Literal["both", "right", "left"] = "both", repeats: bool = False):
+    """弾く順に並べた音。録音中に、画面が楽譜を追いかけるために使う。"""
+    p, _ = piece_of(con, user, piece_id)
+    if p["kind"] != "xml":
+        raise HTTPException(404, "見つかりません。")
+    s = sc.parse(db.file_path(p["file"]).read_bytes())
+    return [[round(e.beat, 4), e.measure, e.pos, int(e.ornament), [[n.midi, n.staff, round(n.dur, 4)] for n in e.notes]]
+            for e in s.events(first, last, hand, repeats)]
+
+
 @app.get("/api/pieces/{piece_id}/pages/{n}")
 def piece_page(piece_id: int, n: int, user: User, con: DB):
     p, _ = piece_of(con, user, piece_id)
@@ -1352,6 +1364,21 @@ def grade_again(practice_id: int, user: User, con: DB):
         raise HTTPException(409, "この録音は、採点し直せません。")
     save_result(con, practice_id, strict.grade(result, strict_of(con, row["student_id"])))
     return {"ok": result["ok"]}
+
+
+@app.post("/api/practices/{practice_id}/marks", dependencies=[Depends(grading_turn, scope="function")])
+def add_marks(practice_id: int, user: User, con: DB):
+    """音ごとの印がなかった頃の録音に、印だけを足す。点数は変えない。"""
+    row, _ = practice_of(con, user, practice_id)
+    old = as_take(row)["result"]
+    if not old or not old["ok"]:
+        raise HTTPException(409, "この録音には、印をつけられません。")
+    if "marks" not in old:
+        new = analyze_again(con, row)
+        if not new or not new["ok"]:
+            raise HTTPException(409, "この録音には、印をつけられません。")
+        save_result(con, practice_id, {**old, "marks": new["marks"]})
+    return {"ok": True}
 
 
 def analyze_again(con, row) -> dict | None:

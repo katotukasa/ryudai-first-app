@@ -32,6 +32,7 @@ class Event:
     measure: int  # 楽譜上の小節（0 始まり）
     notes: list[Note]
     ornament: bool = False  # 装飾音つき。譜面にない音が鳴ってよい
+    pos: float = 0.0  # 小節の頭からの拍
 
 
 @dataclass
@@ -101,7 +102,7 @@ class Score:
             for pos in sorted(m.events):
                 notes = [n for n in m.events[pos] if staff is None or n.staff == staff]
                 if notes:
-                    out.append(Event(base + pos, i, notes, pos in m.ornaments))
+                    out.append(Event(base + pos, i, notes, pos in m.ornaments, pos))
             base += m.length
         return out
 

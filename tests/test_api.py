@@ -1,3 +1,4 @@
+import json
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -416,3 +417,29 @@ def test_strictness_is_set_by_the_teacher_and_applies_to_all_takes(make):
     assert total(old) == total(new)
     t.put(url, json={"level": 3})
     assert total(old) == normal
+
+
+def test_events_and_marks_for_the_score(make, wav):
+    s, other = make("stu-marks"), make("stu-marks-other")
+    pid = add_piece(s, s.uid)
+    ev = s.get(f"/api/pieces/{pid}/events").json()
+    assert ev[0][:3] == [0, 0, 0] and {n[0] for n in ev[0][4]} == {48, 60}
+    assert {n[1] for e in s.get(f"/api/pieces/{pid}/events?last=1&hand=right").json() for n in e[4]} == {1}
+    assert other.get(f"/api/pieces/{pid}/events").status_code == 404
+
+    rid = record(s, pid, wav).json()["id"]
+    d = s.get(f"/api/practices/{rid}").json()
+    marks = d["result"]["marks"]
+    assert sum(len(e[4]) for e in ev) == len(marks["notes"])
+    assert sum(n[4] for n in marks["notes"]) > .9 * len(marks["notes"])
+
+    # 印のない昔の録音にも、点数を変えずに後から付けられる
+    with db.connect() as con:
+        old = json.loads(con.execute("SELECT result FROM practices WHERE id=?", (rid,)).fetchone()["result"])
+        old.pop("marks")
+        con.execute("UPDATE practices SET result=? WHERE id=?", (json.dumps(old), rid))
+    assert "marks" not in s.get(f"/api/practices/{rid}").json()["result"]
+    assert other.post(f"/api/practices/{rid}/marks").status_code == 404
+    assert s.post(f"/api/practices/{rid}/marks").status_code == 200
+    new = s.get(f"/api/practices/{rid}").json()["result"]
+    assert new["marks"] == marks and new["scores"] == d["result"]["scores"]

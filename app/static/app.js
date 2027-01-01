@@ -656,6 +656,7 @@ function metroPage() {
 }
 
 // ---------- 録音 ----------
+const keptWay = () => { try { const w = localStorage.getItem("way"); return ["back", "wait", "on"].includes(w) ? w : "back"; } catch { return "back"; } };
 async function recordPage(live, id) {
   const p = await get(`/pieces/${id}`);
   if (!live()) return;
@@ -674,8 +675,45 @@ async function recordPage(live, id) {
   const send = h("button", { class: "btn main big", type: "button", hidden: true }, xml ? "採点する" : "保存する");
   const metro = metronome(p);
   const beat = radios("録音するとき", "metro", [["off", "鳴らさない"], ["count", "はじめに 1 小節だけ"], ["on", "ずっと鳴らす"]], "off");
+  const ways = radios("弾き間違えたとき", "way", [["back", "弾き直したら、その所へ戻る"], ["wait", "合う音を弾くまで、次へ進まない"], ["on", "戻らずに進む"]], keptWay());
+  const way = () => ways.querySelector(":checked").value;
+  ways.addEventListener("change", () => { try { localStorage.setItem("way", way()); } catch { /* 覚えられなくても使える */ } });
   const beatMode = () => beat.querySelector(":checked").value;
   let rec = null, take = null, url = null, busy = false;
+  // 弾いた音を聞き取り、楽譜に印をつけながら追いかける
+  let ear = null, heard = [];
+  const deaf = () => { ear?.terminate(); ear = null; heard = []; };
+  async function follow() {
+    deaf();
+    view.marks({ notes: [], wrong: [] }, true);
+    view.at(null);
+    const f = new FormData(opts), q = new URLSearchParams({ first: f.get("first"), last: f.get("last"), hand: f.get("hand") || "both", repeats: String(!!f.get("repeats")) });
+    const events = await get(`/pieces/${id}/events?${q}`);
+    if (!live() || events.length < 2) return;
+    const me = ear = new Worker("follow-worker.js", { type: "module" });
+    me.events = events;
+    me.way = way();
+    me.onerror = () => { if (ear === me) deaf(); };
+    me.onmessage = ({ data: { at, marks } }) => {
+      if (ear !== me) return;
+      view.marks({ notes: marks.flatMap(([e, hits]) => hits.map((v, k) => [events[e][1], events[e][2], events[e][4][k][1], events[e][4][k][0], v])),
+        wrong: marks.flatMap(([e, , wrong]) => wrong.map((k) => [events[e][1], events[e][2], nearStaff(events[e][4], k), k])), at: marks.map(([e]) => [events[e][1], events[e][2]]) });
+      // 待つ設定のときは、次に弾く音を示す
+      const show = me.way === "wait" ? Math.min((at ?? -1) + 1, events.length - 1) : at;
+      if (show != null && show >= 0) view.at(events[show][1], events[show][2]);
+    };
+  }
+  const nearStaff = (notes, k) => notes.reduce((a, b) => (Math.abs(b[0] - k) < Math.abs(a[0] - k) ? b : a))[1];
+  const hear = (data, rate) => {
+    if (!xml) return;
+    heard.push(data);
+    if (heard.length < 8 || !ear) { if (heard.length > 4000) heard.shift(); return; }
+    if (!ear.ready) { ear.postMessage({ rate, events: ear.events, way: ear.way }); ear.ready = true; }
+    const all = new Float32Array(heard.reduce((n, x) => n + x.length, 0));
+    heard.reduce((o, x) => (all.set(x, o), o + x.length), 0);
+    heard = [];
+    ear.postMessage(all, [all.buffer]);
+  };
   const ready = (t) => {
     take = t;
     if (url) URL.revokeObjectURL(url);
@@ -690,6 +728,10 @@ async function recordPage(live, id) {
     const r = rec;
     rec = null;
     metro.stop();
+    deaf();
+    view.at(null);
+    cols.classList.remove("playing");
+    box.scrollIntoView({ block: "start" });
     lv.style.transform = "";
     start.disabled = true;
     try { ready(await r.stop()); } catch (e) { err.textContent = e.message; } finally { start.disabled = false; file.disabled = false; }
@@ -697,17 +739,20 @@ async function recordPage(live, id) {
   start.onclick = async () => {
     if (rec) return stop();
     err.textContent = msg.textContent = "";
+    if (xml && +opts.elements.first.value > +opts.elements.last.value) { err.textContent = "終わりの小節は、始まりの小節より後にしてください。"; return; }
     start.disabled = true;
     metro.stop();
+    if (xml) follow().catch(deaf); // 追いかけられなくても、録音は続ける
     if (beatMode() !== "off") metro.ready();
     try {
       const r = await record((peak, sec) => {
         time.textContent = clock(sec);
         lv.style.transform = `scaleX(${Math.min(1, Math.sqrt(peak))})`;
         if (sec >= MAX_SECONDS) stop();
-      });
+      }, hear);
       if (!live()) return r.cancel();
       rec = r;
+      if (xml) { panel.hide(); cols.classList.add("playing"); view.el.scrollIntoView({ block: "start" }); }
       player.pause();
       player.hidden = send.hidden = true;
       file.disabled = true;
@@ -719,7 +764,7 @@ async function recordPage(live, id) {
         msg.textContent = `${metro.beats()} つ数えたら、弾き始めてください。`;
         metro.start(1, () => { msg.textContent = go; });
       }
-    } catch (e) { err.textContent = e.message; } finally { start.disabled = false; }
+    } catch (e) { deaf(); err.textContent = e.message; } finally { start.disabled = false; }
   };
   file.onchange = async () => {
     if (!file.files[0]) return;
@@ -739,7 +784,7 @@ async function recordPage(live, id) {
     catch (e) { msg.textContent = ""; err.textContent = e.message; }
     finally { busy = send.disabled = start.disabled = false; }
   };
-  cleanup = () => { rec?.cancel(); metro.close(); if (url) URL.revokeObjectURL(url); };
+  cleanup = () => { rec?.cancel(); deaf(); metro.close(); if (url) URL.revokeObjectURL(url); };
   const panel = barPanel(), setBar = (name, i) => {
     const a = opts.elements.first, b = opts.elements.last;
     (name === "first" ? a : b).value = String(i);
@@ -749,14 +794,16 @@ async function recordPage(live, id) {
   const view = scoreView(p, { onpick: (i) => { showBar(i); panel.keys(view, i); } });
   const showBar = (i) => panel.show(h("h3", {}, barName(p.meta, i)), h("div", { class: "row" },
     h("button", { class: "btn", type: "button", onclick: () => setBar("first", i) }, "ここから弾く"), h("button", { class: "btn", type: "button", onclick: () => setBar("last", i) }, "ここまで弾く")));
-  main.replaceChildren(h("div", { class: "head" }, h("div", {}, h("a", { class: "back", href: `#/p/${id}` }, "曲に戻る"), h("h1", {}, `${p.title}を録音`))),
-    h("div", { class: "cols" }, h("div", { class: "stack" },
-      h("section", { class: "sheet rec" }, time, h("div", { class: "meter", "aria-hidden": "true" }, lv), start, msg, player, send, err),
+  const box = h("section", { class: "sheet rec" }, time, h("div", { class: "meter", "aria-hidden": "true" }, lv), start, msg, player, send, err);
+  const cols = h("div", { class: "cols" }, h("div", { class: "stack" }, box,
       sheet("メトロノーム", beat, h("p", { class: "small soft", style: { margin: ".5rem 0 1rem" } }, "録音に音が入っても、点数には響きません。イヤホンを使うと、演奏だけをきれいに残せます。"), metro.el),
+      xml && sheet("楽譜の進み方", ways, h("p", { class: "small soft", style: { margin: ".5rem 0 0" } }, "録音中、楽譜は弾いた音を聞いて進みます。同じ所や少し前から弾き直すと、自動で見分けます。点数は、どれを選んでも変わりません。")),
       view.el, panel.el),
-      h("div", { class: "stack" }, sheet(xml ? "どこを弾くか" : "メモ", opts),
+      h("div", { class: "stack aside" }, sheet(xml ? "どこを弾くか" : "メモ", opts),
         sheet("録音ファイルを使う", field("音声ファイル", file, "スマートフォンなどで録った音声も使えます")),
-        sheet("きれいに採点するコツ", h("ul", { class: "tips" }, ["端末をピアノから 1 m ほど離して置く", "テレビや、ほかの機器のメトロノームの音は止める", "録音を始めて、1 秒ほど待ってから弾く"].map((t) => h("li", {}, t)))))));
+        sheet("きれいに採点するコツ", h("ul", { class: "tips" }, ["端末をピアノから 1 m ほど離して置く", "テレビや、ほかの機器のメトロノームの音は止める", "録音を始めて、1 秒ほど待ってから弾く"].map((t) => h("li", {}, t))))));
+  main.replaceChildren(h("div", { class: "head" }, h("div", {}, h("a", { class: "back", href: `#/p/${id}` }, "曲に戻る"), h("h1", {}, `${p.title}を録音`),
+    xml && h("p", { class: "soft" }, "弾いた音に、楽譜の上で色がつきます。間違えた音も楽譜に残ります。"))), cols);
 }
 
 // ---------- 1 回の練習 ----------
@@ -812,6 +859,7 @@ async function takePage(live, id) {
         h("button", { class: "btn", type: "button", onclick: () => { setPart(true); setBars(i, i); write.scrollIntoView({ block: "center" }); } }, "この小節にコメントする")));
   };
   const view = t.piece && scoreView(t.piece, { values, pins, notes: spots.flatMap((x) => x?.bars ? Array.from({ length: x.bars[1] - x.bars[0] + 1 }, (_, k) => x.bars[0] + k) : []), onpick: (i) => pick(i) });
+  if (ok && r.marks) view.marks(r.marks, true);
   if (audio && ok) audio.addEventListener("timeupdate", () => view.now(times.findLast((m) => m.a <= audio.currentTime + .05)?.i));
 
   // ----- コメントする場所 -----
@@ -891,6 +939,7 @@ async function takePage(live, id) {
               [h("span", { class: "track" }, h("i", { style: { width: sc[k] + "%" } })), h("span", { class: "v num" }, sc[k]), h("span", { class: "small soft num" }, c?.scores[k] != null ? signed(c.scores[k]) : "")])),
             h("p", { class: "small soft" }, `速さは ♩=${r.bpm ?? "ー"}（楽譜は ♩=${r.target_bpm}）。${c ? `右端は ${day(c.day)}の録音との差です。` : ""}`),
             h("p", { class: "small soft" }, "採点のきびしさ: ", h("b", {}, STRICT[r.level ?? 3]), "（5 段階の ", String(r.level ?? 3), "）")))),
+        ok && xml && audio && !r.marks && h("p", { class: "small" }, "この録音には、音ごとの印がまだありません。　", h("button", { class: "btn", type: "button", onclick: act(async () => { await post(`/practices/${id}/marks`); toast("印をつけました。"); if (live()) route(); }) }, "音ごとの印をつける")),
         spotHome, listen, view?.el, panel.el, ok && legend(t.comments.some((n) => n.measure != null))),
       h("div", { class: "stack" },
         t.piece?.kind === "xml" && sheet("小節ごとの出来", detail),
