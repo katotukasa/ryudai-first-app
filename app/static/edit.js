@@ -1,5 +1,5 @@
 // 楽譜の編集画面と、楽譜のダウンロード・印刷
-import { h, s, get, post, put, form, field, input, radios, toast, submit } from "./ui.js";
+import { h, s, get, post, put, form, field, input, radios, toast, submit, rightsNote } from "./ui.js";
 import { library } from "./score.js";
 import { withSolfa, circleSolfa, solfaRules, solfaOn } from "./solfa.js";
 import { ScoreDoc, EditError, midi, pitchOf } from "./xmledit.js";
@@ -347,7 +347,7 @@ export async function editPage(main, piece, { live, go }) {
           }
         } catch (e) { if (on && live()) ask(e.message); }
       }, said && h("p", { class: "error", role: "alert" }, said),
-        field("足したい所の写真か PDF", file, "段の左はし（ト音記号やヘ音記号のある所）から入るように写してください。要らない小節は、読み取ったあとに外せます"), submit("読み取る")));
+        field("足したい所の写真か PDF", file, "段の左はし（ト音記号やヘ音記号のある所）から入るように写してください。要らない小節は、読み取ったあとに外せます"), rightsNote(piece.relation === "teacher"), submit("読み取る")));
     };
     async function choose(src, files) {
       // ピアノの 2 段があれば、それを使う
@@ -437,17 +437,18 @@ export async function editPage(main, piece, { live, go }) {
     h("button", { class: "btn main", type: "button", onclick: () => { try { doc.read(old); doc.past.push(clean); cur = doc.events[0]; at = 0; resume.remove(); draw(); } catch { draft.drop(piece.id); toast("前の編集を読み込めませんでした。"); } } }, "続きから始める"),
     h("button", { class: "btn", type: "button", onclick: () => { draft.drop(piece.id); resume.remove(); } }, "使わない"));
 
+  const teacher = piece.relation === "teacher";
   let ends;
   main.replaceChildren(
     h("div", { class: "head" }, h("div", {}, h("a", { class: "back", href: review ? `#/p/${piece.id}/check` : `#/p/${piece.id}` }, review ? "楽譜の確認に戻る" : "曲に戻る"), h("h1", {}, `${piece.title}を編集`),
       h("p", { class: "soft" }, "楽譜の音符か休符を押して選び、下の道具で変えます。休符を選んで鍵盤を押すと、音符が入ります。")),
       h("button", { class: "btn", type: "button", onclick: () => addWork() }, "画像から小節を足す"), h("button", { class: "btn", type: "button", onclick: () => cutWork() }, "小節を消す"),
-      h("button", { class: "btn main", type: "button", onclick: () => ends.scrollIntoView({ block: "start" }) }, "保存・ダウンロードへ")),
+      h("button", { class: "btn main", type: "button", onclick: () => ends.scrollIntoView({ block: "start" }) }, teacher ? "保存へ" : "保存・ダウンロードへ")),
     h("div", { class: "stack" }, resume || "", sheet,
       ends = h("div", { class: "cols even ends" },
         !review && card("新しい曲として保存", form({}, saveNew, h("p", {}, "元の曲と採点はそのまま残ります。保存した楽譜でも、録音と採点ができます。"), field("曲名", name), submit("保存する"))),
         card(review ? "保存" : "元の曲を直す", over),
-        card("ダウンロード", h("p", {}, "いま見えている楽譜を、保存する前でもダウンロードできます。"),
+        teacher ? "" : card("ダウンロード", h("p", {}, "いま見えている楽譜を、保存する前でもダウンロードできます。"),
           h("div", { class: "row", style: { margin: ".9rem 0 .5rem" } }, h("button", { class: "btn", type: "button", onclick: out(printScore) }, "PDF・印刷"), h("button", { class: "btn", type: "button", onclick: out(download) }, "MusicXML")),
           h("p", { class: "small soft" }, "MusicXML は、MuseScore などの楽譜ソフトで開ける形式です。")))),
     deck);

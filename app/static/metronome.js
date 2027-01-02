@@ -7,7 +7,7 @@ const METERS = ["2/4", "3/4", "4/4", "6/8"];
 
 // 楽譜の拍子。読めなければ 4/4
 async function meterOf(piece) {
-  if (piece.kind !== "xml") return "4/4";
+  if (piece.kind !== "xml" || piece.visible === false) return "4/4";
   const xml = await fetch(`/api/pieces/${piece.id}/score`).then((r) => (r.ok ? r.text() : "")).catch(() => "");
   const m = xml.match(/<beats>\s*(\d+)\s*<\/beats>\s*<beat-type>\s*(\d+)\s*<\/beat-type>/);
   return m && +m[1] <= 16 && [1, 2, 4, 8, 16].includes(+m[2]) ? `${+m[1]}/${+m[2]}` : "4/4";

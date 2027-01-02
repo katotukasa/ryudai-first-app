@@ -1,4 +1,4 @@
-import { h, s, get, post, put, del, form, field, radios, toast, today, day, dur, clock, signed, legend, strip, hanamaru, circle, submit, input, HAND, SKILLS, STRICT } from "./ui.js";
+import { h, s, get, post, put, del, form, field, radios, toast, today, day, dur, clock, signed, legend, strip, hanamaru, circle, submit, input, HAND, SKILLS, STRICT, rightsNote } from "./ui.js";
 import { lineChart, calendar } from "./charts.js";
 import { editPage, download, printScore, clearDrafts } from "./edit.js";
 import { waveView, player, span } from "./wave.js";
@@ -425,7 +425,7 @@ async function sharePage(live, id) {
   });
   main.replaceChildren(h("div", { class: "head" }, h("div", {}, h("a", { class: "back", href: home(id) }, "練習に戻る"), h("h1", {}, s.manager ? "共有と設定" : "共有"))),
     h("div", { class: "cols" },
-      sheet("見られる人", h("p", { class: "small soft" }, "楽譜、録音、採点、練習の記録を見て、コメントできます。"),
+      sheet("見られる人", h("p", { class: "small soft" }, "録音、採点、練習の記録を見て、コメントできます。楽譜は、保護者にはすべて見えます。先生に見えるのは、曲の画面で「見せる」を選んだ曲だけです。"),
         s.links.length ? h("ul", { class: "list" }, s.links.map((l) => h("li", { class: "row" }, h("span", { style: { flex: 1, padding: ".6rem 0" } }, `${l.name}（${l.kind === "teacher" ? "先生" : "保護者"}）`),
           s.manager && !l.fixed && h("button", { class: "link", type: "button", onclick: act(async () => {
             if (!confirm(`${l.name}さんとの共有をやめますか？ 録音や記録は見られなくなります。`)) return;
@@ -450,12 +450,16 @@ async function sharePage(live, id) {
 }
 
 async function addPage(live, id) {
+  const teacher = me.role === "teacher";
   main.replaceChildren(h("div", { class: "head" }, h("div", {}, h("a", { class: "back", href: home(id) }, "練習に戻る"), h("h1", {}, "曲を追加"))),
     h("div", { class: "cols" },
       sheet("楽譜を取り込む", form({}, async (f) => {
         const r = await post(`/students/${id}/pieces`, f); toast("曲を追加しました。"); go(`#/p/${r.id}`);
       }, field("楽譜ファイル", input("file", { type: "file", required: true, multiple: true, accept: ".jpg,.jpeg,.png,.pdf,.musicxml,.mxl,.xml" }), "写真、PDF、MusicXML（.mxl .musicxml）。写真はページ順に 10 枚まで選べます"),
         field("曲名", input("title", { maxlength: 100 }), "空欄なら楽譜から読み取ります"),
+        !teacher && h("div", {}, radios("先生に楽譜を見せますか", "shared", [["false", "見せない"], ["true", "見せる"]], "false"),
+          h("p", { class: "small soft", style: { marginTop: ".4rem" } }, "見せなくても、録音、点数、小節の番号は先生に伝わります。あとから曲の画面で変えられます。")),
+        rightsNote(teacher),
         h("div", { class: "small soft" }, h("p", {}, "写真と PDF は、自動で楽譜を読み取ります。1 ページに 10〜40 秒ほどかかります。"),
           h("p", {}, "写真は、明るい所で真上から、ページ全体が入るように撮ってください。手書きの楽譜は読めません。")), submit("追加する"))),
       sheet("サンプル曲で試す", h("ul", { class: "list" }, [["twinkle", "きらきら星", "12 小節、はじめの一曲に"], ["ode", "よろこびの歌", "8 小節、左手は和音"], ["minuet", "メヌエット ト長調", "16 小節、両手が独立して動く"]].map(([k, t, d]) =>
@@ -501,9 +505,19 @@ let wanted = null; // 曲の画面で選んだ小節を、録音の画面でも�
 async function piecePage(live, id) {
   const p = await get(`/pieces/${id}`);
   if (!live()) return;
-  if (p.status === "review") return checkPage(live, id, p);
+  if (p.status === "review" && p.visible) return checkPage(live, id, p);
   if (p.status === "reading") waitReading(live, id);
   const graded = p.takes.filter((t) => t.scores), can = p.relation !== "teacher";
+  const shareSheet = () => {
+    const pick = radios("楽譜（写真、PDF もふくむ）", "shared", [["false", "見せない"], ["true", "見せる"]], String(p.shared));
+    let kept = String(p.shared);
+    pick.onchange = async () => {
+      const v = pick.querySelector(":checked").value;
+      try { await put(`/pieces/${id}/share`, { shared: v === "true" }); kept = v; toast(v === "true" ? "先生に楽譜を見せます。" : "先生には楽譜を見せません。"); }
+      catch (e) { pick.querySelector(`[value=${kept}]`).checked = true; toast(e.message); }
+    };
+    return sheet("先生に楽譜を見せる", pick, h("p", { class: "small soft", style: { marginTop: ".6rem" } }, "どちらを選んでも、録音、点数、小節の番号、コメントは先生に伝わります。見せた場合も、先生の画面では楽譜のダウンロードと印刷はできません。保護者には、いつも見えます。"));
+  };
   const chartBox = h("div");
   let metric = "total", hand = p.trend?.hand || graded.at(-1)?.hand;
   const hands = [...new Set(graded.map((t) => t.hand))];
@@ -539,24 +553,25 @@ async function piecePage(live, id) {
     h("div", { class: "stack" },
       p.status === "reading" && sheet("楽譜を読み取っています", h("div", { class: "busy", role: "progressbar", "aria-label": "読み取り中" }, h("i")),
         h("p", {}, `${p.pages} ページあります。1 ページに 10〜40 秒ほどかかります。この画面を閉じても、読み取りは続きます。`)),
+      p.status === "review" && sheet("楽譜の確認待ち", h("p", {}, "生徒か保護者が、読み取った楽譜を確かめると、録音できるようになります。")),
       p.status === "failed" && sheet("楽譜を読み取れませんでした", h("p", {}, p.error), h("p", { class: "small soft" }, "このままでも、録音、練習記録、コメントは使えます。点数はつきません。"),
         h("div", { class: "row", style: { marginTop: ".75rem" } }, h("button", { class: "btn main", type: "button", onclick: act(async () => { await post(`/pieces/${id}/read`); route(); }) }, "もう一度読み取る"),
           h("a", { class: "btn", href: `#/s/${p.student_id}/add` }, "撮り直して追加する"))),
       p.progress && h("section", { class: "sheet" }, h("div", { class: "item" }, h("div", { class: "top" }, h("h2", {}, `${p.progress.total} 小節のうち ${p.progress.mastered} 小節が仕上がり`), h("span", { class: "pt" }, p.progress.percent, h("small", {}, "%"))), strip(p.progress), legend()),
         h("p", { class: "small soft" }, "それぞれの小節の、いちばん新しい出来です。両手の曲は、両手で弾いて 85 点以上になると仕上がりです。")),
       canMetro && sheet("メトロノーム", metro.el),
-      view.el, panel.el,
+      view.el, panel.el, can && shareSheet(),
       tr && sheet("成長の記録", h("p", { class: "week" }, tr.level), h("p", {}, tr.text), h("p", { class: "small soft" }, `${HAND[tr.hand]}の録音で、弾き始めの頃と最近を比べています。`)),
       graded.length > 0 && sheet("点数の推移", chartBox),
       sheet("練習の履歴", p.takes.length ? h("div", { class: "wide" }, h("table", {}, h("thead", {}, h("tr", {}, ["日付", "弾き方", "総合", "速さ", "時間"].map((t) => h("th", { scope: "col" }, t)))),
         h("tbody", {}, p.takes.toReversed().map((t) => h("tr", {}, h("td", {}, h("a", { href: `#/t/${t.id}` }, day(t.day))),
           h("td", {}, t.audio ? HAND[t.hand] + rangeText(t, p.meta) : "録音なし"), h("td", { class: "num" }, t.scores ? `${t.scores.total}点` : "ー"),
           h("td", { class: "num" }, t.bpm ? `♩=${t.bpm}` : "ー"), h("td", { class: "num" }, dur(t.seconds))))))) : h("p", { class: "empty" }, "まだ録音がありません。")),
-      p.kind === "xml" && sheet("楽譜の編集とダウンロード", h("p", {}, "音符や小節を足したり消したりして、編曲した楽譜を新しい曲として保存できます。小節は、写真からも足せます。"),
+      p.kind === "xml" && p.visible && sheet(can ? "楽譜の編集とダウンロード" : "楽譜の編集", h("p", {}, "音符や小節を足したり消したりして、編曲した楽譜を新しい曲として保存できます。小節は、写真からも足せます。"),
         h("div", { class: "row", style: { margin: ".9rem 0 .5rem" } }, h("a", { class: "btn main", href: `#/p/${id}/edit` }, "楽譜を編集する"),
-          h("button", { class: "btn", type: "button", onclick: act(() => printScore(p)) }, "PDF・印刷"),
-          h("button", { class: "btn", type: "button", onclick: act(() => download(p)) }, "MusicXML")),
-        h("p", { class: "small soft" }, "MusicXML は、MuseScore などの楽譜ソフトで開ける形式です。"),
+          can && h("button", { class: "btn", type: "button", onclick: act(() => printScore(p)) }, "PDF・印刷"),
+          can && h("button", { class: "btn", type: "button", onclick: act(() => download(p)) }, "MusicXML")),
+        h("p", { class: "small soft" }, can ? "MusicXML は、MuseScore などの楽譜ソフトで開ける形式です。" : "著作権を守るため、先生の画面では楽譜のダウンロードと印刷はできません。"),
         h("a", { class: "small", href: `#/p/${id}/check` }, "曲名、目標の速さ、採点する小節を変える")),
       p.relation !== "teacher" && h("div", {}, h("button", { class: "link", type: "button", onclick: act(async () => {
         if (!confirm(`「${p.title}」と、この曲の録音 ${p.takes.length} 件をすべて削除します。元に戻せません。`)) return;
@@ -576,7 +591,7 @@ async function waitReading(live, id) {
 async function checkPage(live, id, p) {
   p = p?.id ? p : await get(`/pieces/${id}`);
   if (!live()) return;
-  if (p.kind !== "xml") return go(`#/p/${id}`);
+  if (p.kind !== "xml" || !p.visible) return go(`#/p/${id}`);
   const review = p.status === "review", photo = p.pages > 0;
   let skip = [...p.meta.skip];
   const said = h("p", { class: "small", role: "status" });
@@ -604,8 +619,8 @@ async function checkPage(live, id, p) {
           submit(review ? "この楽譜で始める" : "保存する"))),
         sheet("音を直したいとき", h("p", {}, "この画面で、音符を足したり直したりできます。"),
           h("p", { style: { margin: ".75rem 0" } }, h("a", { class: "btn", href: `#/p/${id}/edit` }, "楽譜を編集する")),
-          h("p", {}, "楽譜ソフトを使う場合は、書き出して直し、差し替えてください。"),
-          h("p", {}, h("a", { href: `/api/pieces/${id}/score`, download: `${p.title}.musicxml` }, "MusicXML を書き出す")), field("直した楽譜に差し替える", swap),
+          p.relation !== "teacher" && [h("p", {}, "楽譜ソフトを使う場合は、書き出して直し、差し替えてください。"),
+            h("p", {}, h("a", { href: `/api/pieces/${id}/score`, download: `${p.title}.musicxml` }, "MusicXML を書き出す")), field("直した楽譜に差し替える", swap)],
           review && h("button", { class: "link", type: "button", onclick: act(async () => {
             if (!confirm("この曲を削除して、最初からやり直しますか？")) return;
             await del(`/pieces/${id}`); go(`#/s/${p.student_id}/add`);
@@ -615,7 +630,7 @@ async function checkPage(live, id, p) {
 async function editPiece(live, id) {
   const p = await get(`/pieces/${id}`);
   if (!live()) return;
-  if (p.kind !== "xml") return go(`#/p/${id}`);
+  if (p.kind !== "xml" || !p.visible) return go(`#/p/${id}`);
   const close = await editPage(main, p, { live, go });
   live() ? (cleanup = close) : close?.();
 }
@@ -639,6 +654,7 @@ function aboutPage() {
   const link = (t, u) => h("a", { href: u, rel: "noopener" }, t);
   main.replaceChildren(h("div", { class: "head" }, h("h1", {}, "このアプリについて")), h("div", { class: "stack" },
     sheet("録音と楽譜の扱い", h("ul", { class: "tips" }, ["録音、楽譜、記録を見られるのは、本人と、共有した先生・保護者、入っているクラスの担当の先生だけです。同じクラスの生徒どうしは見えません。サーバーの管理者は、保守のために技術的には見ることができます。",
+      "楽譜を先生に見せるかは、曲ごとに生徒か保護者が決めます。見せていない曲でも、録音、点数、小節の番号、弾けなかった音の名前は先生に伝わります。先生の画面には、楽譜のダウンロードと印刷がありません。",
       "楽譜の写真に含まれる撮影場所などの情報は、保存する前に取り除きます。", "曲や練習を削除すると、録音と楽譜のファイルも消えます。アカウントを削除すると、その人の記録がすべて消えます。障害に備えたバックアップがある場合は、7 日以内にそこからも消えます。",
       "登録には、通知を受け取るメールアドレスが必要です。先生のコメントか、担当の生徒の録音を知らせるためだけに使い、アドレスを外すとすぐに消えます。", "ログインを保つための Cookie だけを使います。広告や行動の追跡はありません。"].map((t) => h("li", {}, t)))),
     sheet("使っているソフトウェア", h("ul", { class: "tips" },
@@ -893,7 +909,7 @@ async function takePage(live, id) {
       h("div", { class: "row" }, h("button", { class: "btn", type: "button", onclick: () => setTime(audio.currentTime, time && time[1] > audio.currentTime ? time[1] : audio.currentTime + 3) }, "いまの位置から"),
         h("button", { class: "btn", type: "button", onclick: () => setTime(time && time[0] < audio.currentTime ? time[0] : audio.currentTime - 3, audio.currentTime) }, "いまの位置まで")),
       h("div", { class: "row" }, spot, hear), ends),
-    xml && h("div", { class: "row" }, h("span", { class: "small" }, audio ? "小節" : "どの小節"), first, "〜", last, h("span", { class: "small soft" }, "楽譜を押しても選べます")));
+    xml && h("div", { class: "row" }, h("span", { class: "small" }, audio ? "小節" : "どの小節"), first, "〜", last, h("span", { class: "small soft" }, t.piece.visible ? "楽譜を押しても選べます" : "小節の番号を押しても選べます")));
   const kinds = (audio || xml) && radios("どこについて", "where", [["all", "演奏全体"], ["part", "特定の箇所"]], "all");
   const part = () => !!kinds && kinds.querySelector("[value=part]").checked;
   const setPart = (on) => { kinds.querySelector(on ? "[value=part]" : "[value=all]").checked = true; kinds.onchange(); };
@@ -939,7 +955,7 @@ async function takePage(live, id) {
               [h("span", { class: "track" }, h("i", { style: { width: sc[k] + "%" } })), h("span", { class: "v num" }, sc[k]), h("span", { class: "small soft num" }, c?.scores[k] != null ? signed(c.scores[k]) : "")])),
             h("p", { class: "small soft" }, `速さは ♩=${r.bpm ?? "ー"}（楽譜は ♩=${r.target_bpm}）。${c ? `右端は ${day(c.day)}の録音との差です。` : ""}`),
             h("p", { class: "small soft" }, "採点のきびしさ: ", h("b", {}, STRICT[r.level ?? 3]), "（5 段階の ", String(r.level ?? 3), "）")))),
-        ok && xml && audio && !r.marks && h("p", { class: "small" }, "この録音には、音ごとの印がまだありません。　", h("button", { class: "btn", type: "button", onclick: act(async () => { await post(`/practices/${id}/marks`); toast("印をつけました。"); if (live()) route(); }) }, "音ごとの印をつける")),
+        ok && xml && audio && !r.marks && t.piece.visible && h("p", { class: "small" }, "この録音には、音ごとの印がまだありません。　", h("button", { class: "btn", type: "button", onclick: act(async () => { await post(`/practices/${id}/marks`); toast("印をつけました。"); if (live()) route(); }) }, "音ごとの印をつける")),
         spotHome, listen, view?.el, panel.el, ok && legend(t.comments.some((n) => n.measure != null))),
       h("div", { class: "stack" },
         t.piece?.kind === "xml" && sheet("小節ごとの出来", detail),

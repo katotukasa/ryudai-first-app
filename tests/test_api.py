@@ -443,3 +443,63 @@ def test_events_and_marks_for_the_score(make, wav):
     assert s.post(f"/api/practices/{rid}/marks").status_code == 200
     new = s.get(f"/api/practices/{rid}").json()["result"]
     assert new["marks"] == marks and new["scores"] == d["result"]["scores"]
+
+
+def test_score_is_hidden_from_teachers_until_shared(make, wav):
+    s, t, mama = make("stu1"), make("sensei", "teacher"), make("mama", "parent")
+    share(s, s.uid, t, "teacher")
+    share(s, s.uid, mama, "parent")
+    xml = (SAMPLES / "twinkle.musicxml").read_bytes()
+
+    def add(c, data=xml, **form):
+        r = c.post(f"/api/students/{s.uid}/pieces", data=form, files={"file": ("a.musicxml", data, "application/xml")})
+        assert r.status_code == 200, r.text
+        return r.json()["id"]
+
+    def codes(c, pid):
+        return [c.get(f"/api/pieces/{pid}/{x}").status_code for x in ("score", "events", "pages/0", "clips/x")] + [
+            c.post(f"/api/pieces/{pid}/score", files={"file": ("a.musicxml", xml, "application/xml")}).status_code,
+            c.post(f"/api/pieces/{pid}/clips", files={"file": ("a.png", b"", "image/png")}).status_code,
+            c.put(f"/api/pieces/{pid}", json={"title": "x", "tempo": 80, "skip": []}).status_code]
+
+    pid = add(s)
+    rid = record(s, pid, wav).json()["id"]
+    assert codes(t, pid) == [403] * 7
+    assert mama.get(f"/api/pieces/{pid}/score").status_code == 200 and s.get(f"/api/pieces/{pid}").json()["visible"]
+    # 楽譜は見えなくても、点数、録音、小節の場所は分かり、コメントできる
+    p = t.get(f"/api/pieces/{pid}").json()
+    assert not p["shared"] and not p["visible"] and p["progress"]["percent"] > 50
+    d = t.get(f"/api/practices/{rid}").json()
+    assert "marks" not in d["result"] and d["result"]["measures"] and not d["piece"]["visible"]
+    assert "marks" in s.get(f"/api/practices/{rid}").json()["result"]
+    assert t.get(f"/api/practices/{rid}/audio").status_code == 200 and t.get(f"/api/pieces/{pid}/bars/4").json()
+    assert t.post(f"/api/practices/{rid}/comments", json={"body": "ここ", "measure": 4}).status_code == 200
+
+    # 決められるのは、生徒と保護者だけ
+    assert t.put(f"/api/pieces/{pid}/share", json={"shared": True}).status_code == 403
+    assert mama.put(f"/api/pieces/{pid}/share", json={"shared": True}).status_code == 200
+    assert t.get(f"/api/pieces/{pid}/score").status_code == 200 and "marks" in t.get(f"/api/practices/{rid}").json()["result"]
+    assert s.put(f"/api/pieces/{pid}/share", json={"shared": False}).status_code == 200
+    assert t.get(f"/api/pieces/{pid}/score").status_code == 403
+
+    # 追加のときに選べる。付属の曲と、先生が足した曲は、はじめから見える
+    assert t.get(f"/api/pieces/{add(s, shared='true')}/score").status_code == 200
+    assert t.get(f"/api/pieces/{add(t)}/score").status_code == 200
+    sample = add_piece(s, s.uid)
+    assert t.get(f"/api/pieces/{sample}/score").status_code == 200
+    # 付属の曲を別の楽譜に替えたら、また見せない設定に戻る
+    other = (SAMPLES / "ode.musicxml").read_bytes()
+    assert s.post(f"/api/pieces/{sample}/score", files={"file": ("a.musicxml", other, "application/xml")}).status_code == 200
+    assert t.get(f"/api/pieces/{sample}/score").status_code == 403
+
+
+def test_old_pieces_become_hidden_except_samples(make):
+    s = make("stu1")
+    sample = add_piece(s, s.uid)
+    xml = (SAMPLES / "ode.musicxml").read_bytes().replace("よろこびの歌".encode(), "別の曲".encode())
+    mine = s.post(f"/api/students/{s.uid}/pieces", files={"file": ("a.musicxml", xml, "application/xml")}).json()["id"]
+    with db.connect() as con:
+        con.execute("ALTER TABLE pieces DROP COLUMN shared")
+        con.commit()
+    db.init()
+    assert [s.get(f"/api/pieces/{i}").json()["shared"] for i in (sample, mine)] == [True, False]

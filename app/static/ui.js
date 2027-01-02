@@ -72,6 +72,13 @@ export const input = (name, props = {}) => h("input", { name, ...props });
 export const radios = (legend, name, options, value) => h("fieldset", { class: "pick" }, h("legend", {}, legend),
   options.map(([v, text]) => h("label", {}, h("input", { type: "radio", name, required: true, value: String(v), checked: v === value }), text)));
 
+// 楽譜を取り込む所に出す、著作権の注意
+export const rightsNote = (teacher) => h("div", { class: "guide-note small" }, h("b", {}, "著作権について"), h("ul", { class: "tips" },
+  (teacher ? ["生徒に使わせるための取り込みは、著作権のある曲では、ふつう権利者の許可が要ります。著作権の切れた曲か、許可を得た楽譜を選んでください。",
+    "著作権のある曲は、生徒が自分で買った楽譜を、生徒か保護者が取り込んでください。"] :
+    ["自分で買った楽譜や、著作権の切れた曲の楽譜を、自分の練習のために取り込んでください。", "借りた楽譜や、ネットに無断で載っている楽譜は取り込まないでください。"])
+    .concat("古い曲でも、新しく編曲された楽譜は、編曲した人に権利があることがあります。").map((t) => h("li", {}, t))));
+
 export const HAND = { both: "両手", right: "右手", left: "左手" };
 export const STRICT = { 1: "とてもやさしい", 2: "やさしい", 3: "ふつう", 4: "きびしい", 5: "とてもきびしい" };
 export const SKILLS = { pitch: "音の正確さ", rhythm: "リズム", melody: "メロディ", chord: "和音", flow: "流れ・テンポ" };

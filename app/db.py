@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import remote
 
+SAMPLES = Path(__file__).resolve().parent / "samples"
 CACHE = int(os.environ.get("CACHE_MB", "2000")) * 1024 * 1024  # 手元に置く写しの量
 
 SCHEMA = """
@@ -39,7 +40,8 @@ CREATE TABLE IF NOT EXISTS pieces(
   file TEXT NOT NULL, mime TEXT NOT NULL, meta TEXT NOT NULL, created TEXT NOT NULL,
   sources TEXT NOT NULL DEFAULT '[]',        -- 元の写真・PDF のページ画像
   status TEXT NOT NULL DEFAULT 'ready',      -- reading → review → ready、または failed
-  error TEXT NOT NULL DEFAULT '');
+  error TEXT NOT NULL DEFAULT '',
+  shared INTEGER NOT NULL DEFAULT 0);        -- 楽譜を先生にも見せるか
 CREATE TABLE IF NOT EXISTS practices(
   id INTEGER PRIMARY KEY, student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   piece_id INTEGER REFERENCES pieces(id) ON DELETE CASCADE,
@@ -157,6 +159,22 @@ def _upgrade(con) -> None:
                             (json.dumps(names), "まだ読み取っていない楽譜です。", r["id"]))
             except (OSError, omr.ReadError):
                 pass
+
+    if "shared" not in columns("pieces"):
+        con.execute("ALTER TABLE pieces ADD COLUMN shared INTEGER NOT NULL DEFAULT 0")
+        for r in con.execute("SELECT id,file FROM pieces WHERE kind='xml' AND sources='[]'").fetchall():
+            if is_sample(r["file"]):
+                con.execute("UPDATE pieces SET shared=1 WHERE id=?", (r["id"],))
+
+
+def is_sample(name: str) -> bool:
+    """アプリに付いている曲のままか。著作権の切れた曲なので、先生にも見せてよい。"""
+    try:
+        path = file_path(name)
+        size = path.stat().st_size
+        return any(s.stat().st_size == size and s.read_bytes() == path.read_bytes() for s in SAMPLES.glob("*.musicxml"))
+    except OSError:
+        return False
 
 
 class Connection(sqlite3.Connection):

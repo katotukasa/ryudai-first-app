@@ -15,8 +15,26 @@ export const library = () => loading ??= new Promise((ok, ng) => {
 export const pagesView = (piece) => h("div", { class: "score pages" }, Array.from({ length: piece.pages }, (_, i) =>
   h("img", { src: `/api/pieces/${piece.id}/pages/${i}`, alt: `元の楽譜 ${i + 1}ページ`, loading: "lazy" })));
 
+// 楽譜を見せない曲。小節の番号だけを並べ、出来の色とコメントの場所が分かるようにする
+function numbersView(piece, { values = [], onpick, notes = [], pins = {} }) {
+  const said = h("p", { class: "sr", "aria-live": "polite" });
+  let now = null;
+  const cells = piece.kind === "file" ? [] : piece.meta.numbers.map((n, i) => h("button", { type: "button", class: `cell s${level(values[i])}${notes.includes(i) ? " noted" : ""}`,
+    "aria-label": `第${n}小節${values[i] == null ? "" : ` ${values[i]}点`}${notes.includes(i) ? " コメントあり" : ""}`, onclick: () => { view.select(i); onpick?.(i); } }, n, pins[i] && h("span", { class: "pin", "aria-hidden": "true" }, pins[i].join("・"))));
+  const view = { keys: async () => null, marks() {}, at() {},
+    el: h("div", { class: "score numbers" }, h("p", { class: "small" }, h("b", {}, "この曲の楽譜は、共有されていません。"), h("br"), cells.length ? "お手元の楽譜を見ながら、小節の番号で場所を選べます。見る必要があるときは、生徒か保護者に「先生に楽譜を見せる」を選んでもらってください。" : "見る必要があるときは、生徒か保護者に「先生に楽譜を見せる」を選んでもらってください。"), said, h("div", { class: "cells" }, cells)),
+    now(i) { if (i === now) return; cells[now]?.classList.remove("now"); cells[now = i]?.classList.add("now"); },
+    select(i, scroll, last = i) {
+      cells.forEach((c, k) => c.classList.toggle("sel", i != null && k >= i && k <= last));
+      said.textContent = i == null ? "" : `第${piece.meta.numbers[i]}${last > i ? `〜${piece.meta.numbers[last]}` : ""}小節`;
+      if (scroll) cells[i]?.scrollIntoView({ block: "center" });
+    } };
+  return view;
+}
+
 // 楽譜を描き、小節ごとに押せる色つきの枠を重ねる。
 export function scoreView(piece, { values = [], onpick, notes = [], pins = {} } = {}) {
+  if (piece.visible === false) return numbersView(piece, { values, onpick, notes, pins });
   const box = h("div", { class: "score" });
   const url = `/api/pieces/${piece.id}/score`;
   const view = { el: box, now() {}, select() {}, keys: async () => null, marks() {}, at() {} };

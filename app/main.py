@@ -367,6 +367,19 @@ def piece_of(con, user, piece_id: int):
     return p, access(con, user, p["student_id"])
 
 
+def can_see(p, rel: str) -> bool:
+    """楽譜そのものを見られるか。先生には、生徒か保護者が「見せる」と決めた曲だけ。"""
+    return rel != "teacher" or bool(p["shared"])
+
+
+def score_of(con, user, piece_id: int):
+    """楽譜の中身に触れるときの piece_of。"""
+    p, rel = piece_of(con, user, piece_id)
+    if not can_see(p, rel):
+        raise HTTPException(403, "この曲の楽譜は、先生には見せない設定です。")
+    return p, rel
+
+
 def practice_of(con, user, practice_id: int):
     p = con.execute("SELECT * FROM practices WHERE id=?", (practice_id,)).fetchone()
     if not p:
@@ -1106,9 +1119,10 @@ def page_images(datas: list[bytes]) -> list[bytes]:
 
 @app.post("/api/students/{student_id}/pieces")
 def add_piece(student_id: int, user: User, con: DB, title: Annotated[str, Form(max_length=100)] = "",
-              sample: Annotated[str, Form()] = "", file: Annotated[list[UploadFile] | None, File()] = None):
-    access(con, user, student_id)
+              sample: Annotated[str, Form()] = "", shared: Annotated[bool, Form()] = False, file: Annotated[list[UploadFile] | None, File()] = None):
+    rel = access(con, user, student_id)
     check_quota(con, student_id)
+    shared = shared or bool(sample) or rel == "teacher"  # 先生が足した楽譜は、先生がもう持っている
     if sample:
         if sample not in SAMPLES:
             raise HTTPException(422, "サンプルが見つかりません。")
@@ -1123,9 +1137,9 @@ def add_piece(student_id: int, user: User, con: DB, title: Annotated[str, Form(m
 
     def insert(title, composer, kind, name, meta):
         return con.execute(
-            "INSERT INTO pieces(student_id,title,composer,kind,file,mime,meta,created) VALUES(?,?,?,?,?,?,?,?)",
+            "INSERT INTO pieces(student_id,title,composer,kind,file,mime,meta,created,shared) VALUES(?,?,?,?,?,?,?,?,?)",
             (student_id, title[:100] or "無題の曲", composer[:100], kind, name, "application/xml",
-             json.dumps(meta), now_iso())).lastrowid
+             json.dumps(meta), now_iso(), shared)).lastrowid
 
     if images:
         pid = insert(title or stem, "", "file", "", {"measures": 0, "staves": 0})
@@ -1152,6 +1166,7 @@ def piece(piece_id: int, user: User, con: DB):
     return {"id": p["id"], "student_id": p["student_id"], "title": p["title"], "composer": p["composer"],
             "kind": p["kind"], "status": p["status"], "error": p["error"],
             "pages": len(json.loads(p["sources"])), "meta": meta, "relation": rel, "takes": rows,
+            "shared": bool(p["shared"]), "visible": can_see(p, rel),
             "progress": growth.progress(meta["measures"], meta["staves"], takes, meta.get("skip", ()))
             if p["kind"] == "xml" else None,
             "trend": growth.trend(takes)}
@@ -1171,9 +1186,22 @@ def bar_history(piece_id: int, bar: int, user: User, con: DB):
     return out[:30]
 
 
+class ShareBody(BaseModel):
+    shared: bool
+
+
+@app.put("/api/pieces/{piece_id}/share")
+def share_score(piece_id: int, body: ShareBody, user: User, con: DB):
+    """楽譜を先生にも見せるかを決める。録音、点数、コメントは、どちらでも共有される。"""
+    _, rel = piece_of(con, user, piece_id)
+    need(rel != "teacher")
+    con.execute("UPDATE pieces SET shared=? WHERE id=?", (body.shared, piece_id))
+    return {"ok": True}
+
+
 @app.get("/api/pieces/{piece_id}/score")
 def piece_score(piece_id: int, user: User, con: DB):
-    p, _ = piece_of(con, user, piece_id)
+    p, _ = score_of(con, user, piece_id)
     if p["kind"] != "xml":
         raise HTTPException(404, "見つかりません。")
     return FileResponse(db.file_path(p["file"]), media_type="application/xml", filename=f"score-{piece_id}.musicxml")
@@ -1183,7 +1211,7 @@ def piece_score(piece_id: int, user: User, con: DB):
 def piece_events(piece_id: int, user: User, con: DB, first: int = 0, last: int | None = None,
                  hand: Literal["both", "right", "left"] = "both", repeats: bool = False):
     """弾く順に並べた音。録音中に、画面が楽譜を追いかけるために使う。"""
-    p, _ = piece_of(con, user, piece_id)
+    p, _ = score_of(con, user, piece_id)
     if p["kind"] != "xml":
         raise HTTPException(404, "見つかりません。")
     s = sc.parse(db.file_path(p["file"]).read_bytes())
@@ -1193,7 +1221,7 @@ def piece_events(piece_id: int, user: User, con: DB, first: int = 0, last: int |
 
 @app.get("/api/pieces/{piece_id}/pages/{n}")
 def piece_page(piece_id: int, n: int, user: User, con: DB):
-    p, _ = piece_of(con, user, piece_id)
+    p, _ = score_of(con, user, piece_id)
     names = json.loads(p["sources"])
     if not 0 <= n < len(names):
         raise HTTPException(404, "見つかりません。")
@@ -1202,7 +1230,7 @@ def piece_page(piece_id: int, n: int, user: User, con: DB):
 
 @app.post("/api/pieces/{piece_id}/read")
 def read_again(piece_id: int, user: User, con: DB):
-    p, _ = piece_of(con, user, piece_id)
+    p, _ = score_of(con, user, piece_id)
     if p["status"] != "failed" or not json.loads(p["sources"]):
         raise HTTPException(400, "この楽譜は読み取れません。")
     start_reading(con, piece_id, p["student_id"])
@@ -1220,7 +1248,7 @@ class PieceBody(BaseModel):
 @app.put("/api/pieces/{piece_id}")
 def edit_piece(piece_id: int, body: PieceBody, user: User, con: DB):
     """曲名、目標の速さ、採点から外す小節を決める。読み取った楽譜の確認もこれで終わる。"""
-    p, _ = piece_of(con, user, piece_id)
+    p, _ = score_of(con, user, piece_id)
     meta = json.loads(p["meta"])
     skip = sorted(set(body.skip))
     if p["kind"] != "xml" or not 20 <= body.tempo <= 300 or any(not 0 <= i < meta["measures"] for i in skip):
@@ -1237,7 +1265,7 @@ def edit_piece(piece_id: int, body: PieceBody, user: User, con: DB):
 def replace_score(piece_id: int, user: User, con: DB, file: Annotated[UploadFile, File()],
                   keep: Annotated[bool, Form()] = False):
     """直した MusicXML に差し替える。keep なら、曲の設定（速さ、採点から外す小節、状態）をそのまま使う。"""
-    p, _ = piece_of(con, user, piece_id)
+    p, rel = score_of(con, user, piece_id)
     if p["status"] == "reading":
         raise HTTPException(409, "読み取り中です。終わってから差し替えてください。")
     xml, s = load_score(read_upload(file))
@@ -1251,8 +1279,10 @@ def replace_score(piece_id: int, user: User, con: DB, file: Annotated[UploadFile
         meta["tempo"] = old["tempo"]
         if old["measures"] == meta["measures"]:
             meta["skip"] = old.get("skip", [])
-    con.execute("UPDATE pieces SET kind='xml',status=?,error='',file=?,meta=? WHERE id=?",
-                (status, db.save_file(con, xml, ".musicxml"), json.dumps(meta), piece_id))
+    # 付属の曲を別の楽譜に替えたら、見せるかどうかを決め直してもらう
+    shared = p["shared"] and (keep or rel == "teacher" or not db.is_sample(p["file"]))
+    con.execute("UPDATE pieces SET kind='xml',status=?,error='',file=?,meta=?,shared=? WHERE id=?",
+                (status, db.save_file(con, xml, ".musicxml"), json.dumps(meta), shared, piece_id))
     con.commit()
     db.drop_files([p["file"]])
     return {"ok": True}
@@ -1261,7 +1291,7 @@ def replace_score(piece_id: int, user: User, con: DB, file: Annotated[UploadFile
 @app.post("/api/pieces/{piece_id}/clips")
 def read_clip(piece_id: int, user: User, con: DB, file: Annotated[list[UploadFile], File()]):
     """編集中の楽譜に足す小節を、画像から読み取り始める。曲そのものは変えない。"""
-    piece_of(con, user, piece_id)
+    score_of(con, user, piece_id)
     if len(file) > omr.MAX_PAGES:
         raise HTTPException(422, f"楽譜は {omr.MAX_PAGES} ページまでです。")
     images = page_images([read_upload(f) for f in file])
@@ -1275,7 +1305,7 @@ def read_clip(piece_id: int, user: User, con: DB, file: Annotated[list[UploadFil
 
 @app.get("/api/pieces/{piece_id}/clips/{key}")
 def clip_result(piece_id: int, key: str, user: User, con: DB):
-    piece_of(con, user, piece_id)
+    score_of(con, user, piece_id)
     c = omr.clip(key, user["id"], piece_id)
     if not c:
         raise HTTPException(404, "読み取りが途中で止まりました。もう一度、画像を選んでください。")
@@ -1464,6 +1494,8 @@ def practice(practice_id: int, user: User, con: DB):
         for m in take["result"].get("measures", []):
             m["end"] = ends[m["i"]][1] if m["i"] in ends else None
         take["result"].pop("raw", None)
+        if not can_see(p, rel):
+            take["result"].pop("marks", None)  # 全部の音が並ぶので、楽譜と同じ
     comments = [dict(r) for r in con.execute(
         "SELECT c.id,c.measure,c.last,c.t0,c.t1,c.stamp,c.body,c.created,c.user_id=:me mine,u.name,u.role FROM comments c "
         "JOIN users u ON u.id=c.user_id WHERE practice_id=:p ORDER BY c.id",
@@ -1478,7 +1510,7 @@ def practice(practice_id: int, user: User, con: DB):
             "audio": bool(take["audio"]), "relation": rel, "compare": comp, "advice": tips,
             "comments": comments,
             "piece": {"id": p["id"], "title": p["title"], "kind": p["kind"],
-                      "pages": len(json.loads(p["sources"])), "meta": meta} if p else None,
+                      "pages": len(json.loads(p["sources"])), "meta": meta, "visible": can_see(p, rel)} if p else None,
             "can_delete": rel == "self" or is_manager(con, user, row["student_id"])}
 
 

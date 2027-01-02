@@ -330,3 +330,10 @@ svg text.solfa { fill: var(--blue); font-family: var(--round); font-weight: 700 
 .keys-now { display: flex; flex-wrap: wrap; gap: .1rem 1rem; font-size: .9rem; margin: .4rem 0 } .keys-now i { display: inline-block; width: .8em; height: .8em; border-radius: 3px; margin-right: .35em } .keys-now i.right { background: var(--blue) } .keys-now i.left { background: #f2a33a }
 .keys .btn { min-height: 40px; padding: .3rem 1rem }
 .bar-panel { max-height: 60vh }
+
+/* 楽譜を見せない曲の、小節の番号 */
+.numbers { padding: 1rem } .cells { display: grid; grid-template-columns: repeat(auto-fill, minmax(52px, 1fr)); gap: 6px; margin-top: .9rem }
+.cell { position: relative; min-height: 48px; border: 1.5px solid #8593ad; border-radius: 12px; background: #fff; color: var(--ink); font: 700 1rem var(--body); cursor: pointer }
+.cell.s1 { background: var(--marker) } .cell.s2 { background: rgba(143, 176, 230, .45) } .cell.s3 { background: var(--blue); color: #fff }
+.cell.noted { border-bottom: 4px solid var(--red) } .cell.now { box-shadow: 0 0 0 3px var(--blue-2) } .cell.sel { box-shadow: 0 0 0 3px var(--ink) }
+.cell .pin { position: absolute; top: -9px; right: -5px }
